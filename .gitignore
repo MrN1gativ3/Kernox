@@ -1,5 +1,12 @@
-/build/
-*/test*
-*.bpf.o
+# Private signing material
+*.key
+*.pem
+*.sec
+*.rev
+private-keys-v1.d/
 *.gpg
-poc*
+.gnupg/
+.env
+
+# Build artifacts
+build/
