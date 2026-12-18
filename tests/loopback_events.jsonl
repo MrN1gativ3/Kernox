@@ -1,0 +1,4 @@
+{"event":"ktls_configuration_attempt","classification":"telemetry","related_cve":"CVE-2026-145930","monotonic_ns":100,"pid":101,"tid":101,"uid":1000,"optname":1}
+{"event":"ktls_configuration_attempt","classification":"telemetry","related_cve":"CVE-2026-145930","monotonic_ns":200,"pid":101,"tid":101,"uid":1000,"optname":2}
+{"event":"ktls_configuration_attempt","classification":"telemetry","related_cve":"CVE-2026-145930","monotonic_ns":300,"pid":102,"tid":102,"uid":1000,"optname":1}
+{"event":"ktls_configuration_attempt","classification":"telemetry","related_cve":"CVE-2026-145930","monotonic_ns":400,"pid":102,"tid":102,"uid":1000,"optname":2}

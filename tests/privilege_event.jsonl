@@ -1,0 +1,1 @@
+{"event":"privilege_change_after_ktls","classification":"alert","monotonic_ns":900,"ktls_age_ns":500,"pid":102,"tid":103,"old_euid":1000,"new_euid":0}

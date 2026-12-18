@@ -1,0 +1,5 @@
+<gresources>
+  <gresource prefix="/org/kernox">
+    <file alias="icons/scalable/apps/kernox.svg">kernox.svg</file>
+  </gresource>
+</gresources>
