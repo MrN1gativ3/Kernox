@@ -61,3 +61,11 @@ build/kernox-dashboard: src/dashboard.c src/dashboard_model.c src/dashboard_mode
 	@$(PKG_CONFIG) --exists $(GTK_PKG) || { echo "Install GTK development headers (Fedora: gtk4-devel or gtk3-devel)" >&2; exit 1; }
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(shell $(PKG_CONFIG) --cflags $(GTK_PKG) 2>/dev/null) \
 		$< src/dashboard_model.c build/dashboard-resources.c $(LDFLAGS) $(shell $(PKG_CONFIG) --libs $(GTK_PKG) 2>/dev/null) -o $@
+
+.PHONY: dashboard-test
+dashboard-test: build/dashboard-model-test
+	./build/dashboard-model-test
+
+build/dashboard-model-test: tests/dashboard_model.c src/dashboard_model.c src/dashboard_model.h | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $(shell $(PKG_CONFIG) --cflags glib-2.0) \
+		$< src/dashboard_model.c $(LDFLAGS) $(shell $(PKG_CONFIG) --libs glib-2.0) -o $@

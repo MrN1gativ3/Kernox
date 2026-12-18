@@ -12,7 +12,7 @@
 
 Kernox is a lightweight, eBPF-based Linux security monitoring tool designed to load signed detection packages and monitor suspicious kernel-level activity in real time.
 
-It provides a modular detection architecture, a command-line interface, and a native GTK dashboard for monitoring active sensors, security alerts, and detection coverage.
+It provides a signed detection loader, command-line diagnostics, and a native GTK console for reviewing alerts and coverage.
 
 Kernox currently operates in alert-only mode.
 
@@ -22,7 +22,7 @@ Kernox currently operates in alert-only mode.
 - **Modular detections** — Load supported detection packages without restarting the daemon.
 - **Signed detection packages** — OpenPGP signature verification and SHA-256 integrity validation.
 - **Behavioral detection** — Correlate kernel events to identify suspicious activity.
-- **Native GTK dashboard** — Monitor active sensors, recent alerts, and coverage gaps.
+- **Native GTK alert console** — Review recent alerts, the evidence behind them, and coverage gaps.
 - **Vulnerability exposure assessment** — Inspect kernel inventory against supported advisory data.
 - **File integrity verification** — Verify files against trusted SHA-256 digests.
 - **Local communication** — Separate control and monitoring interfaces using Unix domain sockets.
@@ -82,7 +82,7 @@ Install the required dependencies:
 ```bash
 sudo dnf install gcc make clang libbpf-devel \
     openssl-devel pkgconf-pkg-config kernel-headers \
-    glibc-devel gnupg2 diffutils python3 gtk4-devel
+    glibc-devel glib2-devel gnupg2 diffutils python3 gtk4-devel
 ```
 
 Build Kernox:
@@ -183,12 +183,13 @@ Detection packages are verified before loading. Failed batch loads are rolled ba
 ./build/kernox-dashboard /run/kernox/dashboard
 ```
 
-The native GTK dashboard runs without root privileges and provides visibility into:
+The GTK console runs without root privileges and refreshes every two seconds over the daemon's read-only Unix socket. Select an alert to inspect its source and version, triggering PID and TID, effective UID transition, prior kTLS timing, kernel monotonic timestamp, and local wall-clock receipt time. The most recent 16 alerts are retained in memory. Ordinary kTLS events and the detection inventory are available through the CLI below.
 
-- Active detection packages
-- Sensor status
-- Recent security alerts
-- Detection coverage gaps
+**Pause** freezes the displayed snapshot. **Refresh now** requests one snapshot, including while paused. **Resume** returns to automatic refresh. The status line shows the connection, snapshot freshness, and coverage. Blocking is disabled.
+
+The signed sensor ABI carries no executable, command line, parent, or child details. Kernox leaves those fields unavailable because looking up a PID after receipt can identify a different process. The alert view includes reviewed Dirty Wrap advisory context for the matching source. A privilege transition after kTLS activity can be legitimate, and exploitation attribution remains unverified.
+
+Rebuild and restart the daemon before using this version of the console. Older daemons lack the alerts-only snapshot operation.
 
 ### View Status
 

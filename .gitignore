@@ -10,3 +10,20 @@ private-keys-v1.d/
 
 # Build artifacts
 build/
+
+# Local packages, runtime state and sensitive exports
+/dirty-wrap-v*/
+/poc.py
+/poc/
+/pocs/
+*.bpf.o
+manifest.sig
+*.sig
+*.asc
+*.pgp
+*.kbx
+*.log
+*.sock
+.env.*
+secrets/
+cache/

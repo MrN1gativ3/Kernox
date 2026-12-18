@@ -17,7 +17,7 @@ struct dashboard_ui {
     GtkWidget *count, *pause, *refresh_button;
     GCancellable *cancel;
     guint timer;
-    gboolean pending, paused, connected, rendering;
+    gboolean pending, manual_refresh, paused, connected, rendering;
     gint64 received_us;
     guint64 selected;
     struct dashboard_snapshot snapshot;
@@ -31,8 +31,8 @@ static const char css[] =
     ".caption { color: #aeb8bf; font-size: 12px; }"
     ".status { color: #f0bb7e; font-weight: 600; }"
     ".connected { color: #67d5b2; }"
-    ".heading { font-size: 27px; font-weight: 650; }"
-    ".subheading { font-size: 17px; font-weight: 650; }"
+    ".heading { font-size: 27px; font-weight: 600; }"
+    ".subheading { font-size: 17px; font-weight: 600; }"
     ".evidence { font-size: 14px; }"
     ".detail { background: #191d22; border-radius: 10px; padding: 22px; }"
     ".alert-label { color: #fac48b; font-size: 12px; font-weight: 700; }"
@@ -187,7 +187,8 @@ static void render_detail(struct dashboard_ui *ui, const struct dashboard_alert 
     g_autofree char *mono = g_strdup_printf("%" G_GUINT64_FORMAT ".%09" G_GUINT64_FORMAT " s",
         alert->monotonic_ns / G_GUINT64_CONSTANT(1000000000), alert->monotonic_ns % G_GUINT64_CONSTANT(1000000000));
     g_autofree char *prior = g_strdup_printf("%.3f s before credential change", (double)alert->ktls_age_ns / 1000000000.0);
-    g_autoptr(GDateTime) wall = alert->received_ms ? g_date_time_new_from_unix_local((gint64)(alert->received_ms / 1000)) : NULL;
+    g_autoptr(GDateTime) wall = alert->received_ms > 0 && alert->received_ms < G_GUINT64_CONSTANT(253402214400000)
+        ? g_date_time_new_from_unix_local((gint64)(alert->received_ms / 1000)) : NULL;
     g_autofree char *wall_time = wall ? g_date_time_format(wall, "%Y-%m-%d %H:%M:%S %Z") : g_strdup("Unavailable");
     fact(GTK_GRID(grid), 0, "Source detection", source);
     fact(GTK_GRID(grid), 1, "Triggering process", process);
@@ -265,8 +266,13 @@ static void render_queue(struct dashboard_ui *ui, gboolean rebuild)
 
     ui->rendering = TRUE;
     GtkWidget *child;
-    while ((child = first_child(ui->list)))
+    while ((child = first_child(ui->list))) {
+#if GTK_MAJOR_VERSION >= 4
         gtk_list_box_remove(GTK_LIST_BOX(ui->list), child);
+#else
+        gtk_container_remove(GTK_CONTAINER(ui->list), child);
+#endif
+    }
 
     GtkListBoxRow *selection = NULL;
     for (guint position = count; position > 0; --position) {
@@ -359,6 +365,8 @@ static void read_snapshot(GObject *object, GAsyncResult *result, gpointer user_d
     if (g_cancellable_is_cancelled(ui->cancel))
         return;
     gtk_widget_set_sensitive(ui->refresh_button, TRUE);
+    if (ui->paused && !ui->manual_refresh)
+        return;
 
     struct dashboard_snapshot next;
     ui->connected = received && g_subprocess_get_successful(G_SUBPROCESS(object)) &&
@@ -377,7 +385,7 @@ static void read_snapshot(GObject *object, GAsyncResult *result, gpointer user_d
     render_status(ui);
 }
 
-static void refresh(struct dashboard_ui *ui)
+static void refresh(struct dashboard_ui *ui, gboolean manual)
 {
     if (ui->pending)
         return;
@@ -390,6 +398,7 @@ static void refresh(struct dashboard_ui *ui)
         return;
     }
     ui->pending = TRUE;
+    ui->manual_refresh = manual;
     gtk_widget_set_sensitive(ui->refresh_button, FALSE);
     g_subprocess_communicate_utf8_async(client, NULL, ui->cancel, read_snapshot, ui);
 }
@@ -399,14 +408,14 @@ static gboolean tick(gpointer user_data)
     struct dashboard_ui *ui = user_data;
     render_status(ui);
     if (!ui->paused)
-        refresh(ui);
+        refresh(ui, FALSE);
     return G_SOURCE_CONTINUE;
 }
 
 static void clicked(GtkButton *button, gpointer user_data)
 {
     (void)button;
-    refresh(user_data);
+    refresh(user_data, TRUE);
 }
 
 static void pause_toggled(GtkToggleButton *button, gpointer user_data)
@@ -416,7 +425,7 @@ static void pause_toggled(GtkToggleButton *button, gpointer user_data)
     gtk_button_set_label(GTK_BUTTON(button), ui->paused ? "Resume" : "Pause");
     render_status(ui);
     if (!ui->paused)
-        refresh(ui);
+        refresh(ui, FALSE);
 }
 
 #if GTK_MAJOR_VERSION >= 4
@@ -459,8 +468,13 @@ static void activate(GtkApplication *app, gpointer user_data)
 #endif
 
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    GtkWidget *mark = gtk_image_new_from_resource(LOGO);
-    gtk_image_set_pixel_size(GTK_IMAGE(mark), 26);
+    g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_resource_at_scale(LOGO, 26, 26, TRUE, NULL);
+#if GTK_MAJOR_VERSION >= 4
+    g_autoptr(GdkTexture) texture = image ? gdk_texture_new_for_pixbuf(image) : NULL;
+    GtkWidget *mark = gtk_image_new_from_paintable(texture ? GDK_PAINTABLE(texture) : NULL);
+#else
+    GtkWidget *mark = gtk_image_new_from_pixbuf(image);
+#endif
     style(mark, "brandmark");
     append(header, mark, FALSE);
     GtkWidget *brand = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
@@ -526,7 +540,7 @@ static void activate(GtkApplication *app, gpointer user_data)
 #endif
     g_object_unref(provider);
     ui->timer = g_timeout_add_seconds(2, tick, ui);
-    refresh(ui);
+    refresh(ui, FALSE);
     gtk_window_present(GTK_WINDOW(window));
 }
 

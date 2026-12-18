@@ -77,6 +77,10 @@ if [ "${3:-}" = real ]; then
 fi
 
 load "$work/first"
+"$kernox" dashboard "$work/status" --snapshot > "$work/snapshot"
+grep -q '^kernox-alerts-v1' "$work/snapshot"
+grep -q '^coverage[[:space:]]0[[:space:]]' "$work/snapshot"
+if grep -Eq '^(alert|event|sensor)[[:space:]]|first' "$work/snapshot"; then exit 1; fi
 reject 'signature verification failed' "$work/next" "$work/unknown"
 reject 'signature verification failed' "$work/bad-manifest"
 reject 'sensor digest mismatch' "$work/bad-bytes"
@@ -98,6 +102,18 @@ if grep -Fq 'invalid-alert: Privilege change' "$work/snapshot"; then exit 1; fi
 "$kernox" events "$work/status" > "$work/events"
 test "$(grep -c '"classification":"alert"' "$work/events")" -eq 1
 test "$(grep -c '"classification":"telemetry"' "$work/events")" -eq 2
+"$kernox" dashboard "$work/status" --snapshot > "$work/alerts"
+python3 - "$work/alerts" <<'PY'
+import sys
+
+rows = [line.split("\t") for line in open(sys.argv[1]).read().splitlines()]
+assert {row[0] for row in rows} == {"kernox-alerts-v1", "coverage", "load-gap", "alert"}
+assert next(row for row in rows if row[0] == "coverage")[1] == "1"
+[alert] = [row for row in rows if row[0] == "alert"]
+assert alert[1:5] == ["1", "second", "1", "200"]
+assert int(alert[5]) > 0
+assert alert[6:] == ["12", "12", "1000", "0", "100"]
+PY
 
 # A peer that can reach the status socket can only request a snapshot.
 python3 - "$work/status/status.sock" <<'PY'

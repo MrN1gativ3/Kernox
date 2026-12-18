@@ -154,9 +154,11 @@ static void snapshot(FILE *out)
 
     uint64_t dropped = 0, correlation_errors = 0;
     unsigned int read_failures = 0, counters_unavailable = 0;
+    int alert_coverage = 0;
     for (size_t i = 0; i < state.count; ++i) {
         struct active *active = &state.active[i];
         uint64_t counts[2];
+        alert_coverage |= active->detection.privilege && !active->read_failed;
         read_failures += active->read_failed != 0;
         if (sensor_counters(active->sensor, counts)) {
             ++counters_unavailable;
@@ -166,7 +168,7 @@ static void snapshot(FILE *out)
         }
     }
     fprintf(out, "coverage\t%d\t%u\t%u\t%" PRIu64 "\t%" PRIu64 "\n",
-            state.count != 0, read_failures, counters_unavailable, dropped, correlation_errors);
+            alert_coverage, read_failures, counters_unavailable, dropped, correlation_errors);
 
     /* This operation has no access to the telemetry ring or the sensor inventory. */
     for (size_t i = 0; i < state.alert_count; ++i) {
@@ -273,7 +275,7 @@ static void handle_client(int fd, int read_only)
         } else {
             for (size_t i = 0; i < state.event_count; ++i) {
                 size_t index = (state.next_event + MAX_EVENTS - state.event_count + i) % MAX_EVENTS;
-                emit_ktls_event(out, &state.events[index], sizeof(state.events[index].event));
+                emit_ktls_event(out, &state.events[index], sizeof(state.events[index]));
             }
         }
         response.ok = !fclose(out);

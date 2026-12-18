@@ -1,0 +1,26 @@
+#include "dashboard_model.h"
+
+int main(void)
+{
+    const char *header = "kernox-alerts-v1\t100\t1000\ncoverage\t1\t0\t0\t0\t0\n";
+    struct dashboard_snapshot snapshot;
+    g_assert_true(dashboard_parse_snapshot(header, &snapshot));
+    g_assert_cmpuint(snapshot.alert_count, ==, 0);
+    g_assert_true(snapshot.monitored);
+
+    g_autofree char *alert = g_strconcat(header,
+        "alert\t1\tCVE-2026-145930\t2\t900\t1797590000000\t72\t73\t1000\t0\t500\n", NULL);
+    g_assert_true(dashboard_parse_snapshot(alert, &snapshot));
+    g_assert_cmpuint(snapshot.alert_count, ==, 1);
+    g_assert_cmpstr(snapshot.alerts[0].id, ==, "CVE-2026-145930");
+    g_assert_cmpuint(snapshot.alerts[0].version, ==, 2);
+    g_assert_cmpuint(snapshot.alerts[0].old_euid, ==, 1000);
+    g_assert_cmpuint(snapshot.alerts[0].new_euid, ==, 0);
+    g_assert_cmpuint(snapshot.alerts[0].received_ms, ==, G_GUINT64_CONSTANT(1797590000000));
+
+    g_autofree char *telemetry = g_strconcat(header, "event\tsetup\n", NULL);
+    g_assert_false(dashboard_parse_snapshot(telemetry, &snapshot));
+    g_assert_cmpuint(snapshot.alert_count, ==, 1);
+    g_assert_false(dashboard_parse_snapshot("kernox-alerts-v1\t100\t1000\n", &snapshot));
+    return 0;
+}
