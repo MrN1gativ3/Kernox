@@ -5,10 +5,12 @@
 
 #include "sensor.h"
 
+enum { MAX_HOOKS = 8 };
+
 struct sensor {
     struct bpf_object *object;
     struct ring_buffer *ring;
-    struct bpf_link *links[2];
+    struct bpf_link *links[MAX_HOOKS];
     int counters_fd;
 };
 
@@ -16,7 +18,7 @@ void sensor_stop(struct sensor *sensor)
 {
     if (!sensor)
         return;
-    for (size_t i = 0; i < 2; ++i)
+    for (size_t i = 0; i < MAX_HOOKS; ++i)
         bpf_link__destroy(sensor->links[i]);
     ring_buffer__free(sensor->ring);
     bpf_object__close(sensor->object);
@@ -36,21 +38,40 @@ const char *sensor_start(struct sensor **out, const struct package *package,
     if (!sensor->object)
         goto fail;
 
-    failure = "unsupported BPF hooks or maps for kernox-ktls-v1";
+    failure = "unsupported BPF hooks or maps for signed sensor ABI";
     struct bpf_program *setup = NULL, *privilege = NULL, *program;
+    struct bpf_program *hooks[MAX_HOOKS];
+    size_t hook_count = 0;
     bpf_object__for_each_program(program, sensor->object) {
         const char *section = bpf_program__section_name(program);
-        if (!strcmp(section, "tracepoint/syscalls/sys_enter_setsockopt") && !setup)
+        if (detection->generic_alert) {
+            int tracepoint = bpf_program__type(program) == BPF_PROG_TYPE_TRACEPOINT &&
+                             !strncmp(section, "tracepoint/", 11);
+            int tracing = bpf_program__type(program) == BPF_PROG_TYPE_TRACING &&
+                ((bpf_program__expected_attach_type(program) == BPF_TRACE_FENTRY &&
+                  !strncmp(section, "fentry/", 7)) ||
+                 (bpf_program__expected_attach_type(program) == BPF_TRACE_FEXIT &&
+                  !strncmp(section, "fexit/", 6)));
+            if ((!tracepoint && !tracing) || hook_count == MAX_HOOKS)
+                goto fail;
+            hooks[hook_count++] = program;
+        } else if (!strcmp(section, detection->web_shell ? "tracepoint/sched/sched_process_exec" :
+                                                   "tracepoint/syscalls/sys_enter_setsockopt") && !setup)
             setup = program;
-        else if (!strcmp(section, "fentry/commit_creds") && !privilege)
+        else if (!detection->web_shell && !strcmp(section, "fentry/commit_creds") && !privilege)
             privilege = program;
         else
             goto fail;
     }
-    if (!setup || (detection->privilege && !privilege))
+    if (detection->generic_alert ? !hook_count : (!setup || (detection->privilege && !privilege)))
         goto fail;
-    if (privilege && bpf_program__set_autoload(privilege, detection->privilege))
-        goto fail;
+    if (!detection->generic_alert) {
+        if (privilege && bpf_program__set_autoload(privilege, detection->privilege))
+            goto fail;
+        hooks[hook_count++] = setup;
+        if (detection->privilege)
+            hooks[hook_count++] = privilege;
+    }
 
     struct bpf_map *map;
     bpf_object__for_each_map(map, sensor->object) {
@@ -62,7 +83,8 @@ const char *sensor_start(struct sensor **out, const struct package *package,
     struct bpf_map *counters = bpf_object__find_map_by_name(sensor->object, ".bss");
     uint32_t mode = (uint32_t)detection->privilege;
     if (!events || bpf_map__type(events) != BPF_MAP_TYPE_RINGBUF ||
-        !settings || bpf_map__set_initial_value(settings, &mode, sizeof(mode)) ||
+        (detection->web_shell ? settings != NULL :
+            (!detection->generic_alert && (!settings || bpf_map__set_initial_value(settings, &mode, sizeof(mode))))) ||
         !counters || bpf_map__type(counters) != BPF_MAP_TYPE_ARRAY ||
         bpf_map__key_size(counters) != sizeof(uint32_t) ||
         bpf_map__value_size(counters) != 2 * sizeof(uint64_t))
@@ -78,17 +100,14 @@ const char *sensor_start(struct sensor **out, const struct package *package,
     if (!sensor->ring)
         goto fail;
 
-    failure = "setsockopt tracepoint attachment failed";
-    sensor->links[0] = bpf_program__attach(setup);
-    if (!sensor->links[0] || libbpf_get_error(sensor->links[0])) {
-        sensor->links[0] = NULL;
-        goto fail;
-    }
-    if (detection->privilege) {
-        failure = "commit_creds attachment failed";
-        sensor->links[1] = bpf_program__attach(privilege);
-        if (!sensor->links[1] || libbpf_get_error(sensor->links[1])) {
-            sensor->links[1] = NULL;
+    for (size_t i = 0; i < hook_count; ++i) {
+        failure = detection->generic_alert ? "signed alert hook attachment failed" :
+            i ? "commit_creds attachment failed" :
+            detection->web_shell ? "exec tracepoint attachment failed" :
+                                   "setsockopt tracepoint attachment failed";
+        sensor->links[i] = bpf_program__attach(hooks[i]);
+        if (!sensor->links[i] || libbpf_get_error(sensor->links[i])) {
+            sensor->links[i] = NULL;
             goto fail;
         }
     }

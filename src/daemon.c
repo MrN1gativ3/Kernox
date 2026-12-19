@@ -7,21 +7,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "alert_event.h"
 #include "daemon.h"
 #include "report.h"
 #include "sensor.h"
+#include "web_shell.h"
 
 enum { REQUEST_DASHBOARD = 1, REQUEST_LOAD, REQUEST_EVENTS, REQUEST_SNAPSHOT,
-       REQUEST_RULES, REQUEST_ENABLE, REQUEST_DISABLE,
+       REQUEST_RULES, REQUEST_ENABLE, REQUEST_DISABLE, REQUEST_INVENTORY,
        MAX_ALERTS = 16, MAX_EVENTS = 32 };
 struct request { uint32_t operation, count; };
-struct response { int ok; char text[16384]; };
+struct response { int ok; char text[32768]; };
 
 struct active {
     struct detection detection;
@@ -31,12 +34,31 @@ struct active {
     struct ktls_event last_setup;
 };
 
+struct sensor_event {
+    int web_shell, generic_alert;
+    char source[64];
+    struct alert_text text;
+    union {
+        struct ktls_event ktls;
+        struct web_shell_event web;
+        struct alert_event alert;
+    };
+};
+
 struct recorded_event {
     char id[64];
     uint64_t sequence;
     uint64_t received_ms;
     unsigned int version;
-    struct ktls_event event;
+    struct sensor_event event;
+};
+
+/* Local bounded snapshot. Increment the format if recorded_event changes. */
+struct alert_history {
+    char format[8];
+    uint32_t record_size;
+    uint32_t count;
+    struct recorded_event alerts[MAX_ALERTS];
 };
 
 struct daemon_state {
@@ -47,16 +69,110 @@ struct daemon_state {
     struct recorded_event alerts[MAX_ALERTS];
     size_t next_alert;
     size_t alert_count;
-    struct ktls_event events[MAX_EVENTS];
+    struct sensor_event events[MAX_EVENTS];
     size_t next_event;
     size_t event_count;
     char last_gap[160];
+    const char *history_gap;
     uint64_t started_ns;
     uint64_t sequence;
 };
 
 static struct daemon_state state;
 static volatile sig_atomic_t stopping;
+static int history_fd = -1;
+static int history_dirty;
+
+static int history_text_valid(const char text[MAX_RULE_TEXT + 1])
+{
+    const char *end = memchr(text, 0, MAX_RULE_TEXT + 1);
+    if (!end || end == text)
+        return 0;
+    for (const char *p = text; p < end; ++p) {
+        if (*p < ' ' || *p > '~')
+            return 0;
+    }
+    return 1;
+}
+
+static void restore_alerts(void)
+{
+    int fd = openat(history_fd, "alerts.v1", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0 && errno == ENOENT)
+        return;
+    struct alert_history history;
+    struct stat info;
+    int valid = fd >= 0 && !fstat(fd, &info) && S_ISREG(info.st_mode) &&
+        info.st_uid == geteuid() && !(info.st_mode & 077) &&
+        info.st_size == (off_t)sizeof(history) &&
+        read(fd, &history, sizeof(history)) == (ssize_t)sizeof(history) &&
+        !memcmp(history.format, "KXALRT1", sizeof(history.format)) &&
+        history.record_size == sizeof(struct recorded_event) && history.count <= MAX_ALERTS;
+    if (fd >= 0)
+        close(fd);
+
+    uint64_t sequence = 0;
+    for (uint32_t i = 0; valid && i < history.count; ++i) {
+        const struct recorded_event *alert = &history.alerts[i];
+        valid = alert->sequence > sequence && alert->sequence < UINT64_MAX && alert->version &&
+            memchr(alert->id, 0, sizeof(alert->id)) &&
+            history_text_valid(alert->event.text.description) && history_text_valid(alert->event.text.potential) &&
+            (alert->event.web_shell == 0 || alert->event.web_shell == 1) &&
+            (alert->event.generic_alert == 0 || alert->event.generic_alert == 1) &&
+            !(alert->event.web_shell && alert->event.generic_alert);
+        sequence = alert->sequence;
+        if (valid)
+            valid = alert->id[0] && strspn(alert->id,
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == strlen(alert->id);
+        if (valid && alert->event.web_shell)
+            valid = alert->event.web.pid && alert->event.web.ppid &&
+                web_parent_name(alert->event.web.parent) && web_shell_name(alert->event.web.shell);
+        else if (valid && alert->event.generic_alert)
+            valid = alert->event.alert.monotonic_ns && alert->event.alert.evidence;
+        else if (valid)
+            valid = alert->event.ktls.kind == KTLS_PRIVILEGE_CHANGE && alert->event.ktls.old_euid &&
+                !alert->event.ktls.new_euid && alert->event.ktls.ktls_age_ns <= KTLS_PRIVILEGE_WINDOW_NS;
+    }
+    if (!valid) {
+        state.history_gap = "Saved alert history is unreadable or incompatible.";
+        fprintf(stderr, "%s\n", state.history_gap);
+        close(history_fd);
+        history_fd = -1;
+        return;
+    }
+    memcpy(state.alerts, history.alerts, history.count * sizeof(state.alerts[0]));
+    state.alert_count = history.count;
+    state.next_alert = history.count % MAX_ALERTS;
+    state.sequence = sequence;
+}
+
+static void save_alerts(void)
+{
+    if (history_fd < 0 || !history_dirty)
+        return;
+    history_dirty = 0;
+    struct alert_history history = {
+        .format = "KXALRT1", .record_size = sizeof(struct recorded_event), .count = state.alert_count,
+    };
+    for (size_t i = 0; i < state.alert_count; ++i) {
+        size_t index = (state.next_alert + MAX_ALERTS - state.alert_count + i) % MAX_ALERTS;
+        history.alerts[i] = state.alerts[index];
+    }
+
+    const char *pending = "alerts.v1.pending";
+    (void)unlinkat(history_fd, pending, 0);
+    int fd = openat(history_fd, pending, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int saved = fd >= 0 && write(fd, &history, sizeof(history)) == (ssize_t)sizeof(history) && !fsync(fd);
+    if (fd >= 0 && close(fd))
+        saved = 0;
+    saved = saved && !renameat(history_fd, pending, history_fd, "alerts.v1") && !fsync(history_fd);
+    if (!saved) {
+        (void)unlinkat(history_fd, pending, 0);
+        if (!state.history_gap)
+            fputs("Could not save alert history; recent alerts remain available in memory.\n", stderr);
+    }
+    state.history_gap = saved ? NULL : "Could not save alert history.";
+}
 
 static uint64_t clock_ns(clockid_t clock)
 {
@@ -75,31 +191,51 @@ static void stop_daemon(int signal_number)
 static int remember_event(void *context, void *data, size_t size)
 {
     struct active *active = context;
-    const struct ktls_event *event = data;
-    if (size != sizeof(*event) ||
-        (event->kind != KTLS_SETUP_ATTEMPT && event->kind != KTLS_PRIVILEGE_CHANGE))
-        return -EPROTO;
-    if (event->kind == KTLS_PRIVILEGE_CHANGE &&
-        (!active->detection.privilege || !event->old_euid || event->new_euid ||
-         event->ktls_age_ns > KTLS_PRIVILEGE_WINDOW_NS))
-        return -EPROTO;
+    struct sensor_event record = { .web_shell = active->detection.web_shell };
+    if (active->detection.generic_alert) {
+        const struct alert_event *event = data;
+        if (size != sizeof(*event) || !event->monotonic_ns || !event->evidence)
+            return -EPROTO;
+        record.generic_alert = 1;
+        memcpy(record.source, active->detection.id, sizeof(record.source));
+        record.alert = *event;
+    } else if (record.web_shell) {
+        const struct web_shell_event *event = data;
+        if (size != sizeof(*event) || !event->pid || !event->ppid ||
+            !web_parent_name(event->parent) || !web_shell_name(event->shell))
+            return -EPROTO;
+        record.web = *event;
+    } else {
+        const struct ktls_event *event = data;
+        if (size != sizeof(*event) ||
+            (event->kind != KTLS_SETUP_ATTEMPT && event->kind != KTLS_PRIVILEGE_CHANGE))
+            return -EPROTO;
+        if (event->kind == KTLS_PRIVILEGE_CHANGE &&
+            (!active->detection.privilege || !event->old_euid || event->new_euid ||
+             event->ktls_age_ns > KTLS_PRIVILEGE_WINDOW_NS))
+            return -EPROTO;
+        record.ktls = *event;
+    }
+    if (record.generic_alert || record.web_shell || record.ktls.kind == KTLS_PRIVILEGE_CHANGE)
+        record.text = package_alert_text(&active->detection);
     ++active->total;
-    state.events[state.next_event] = *event;
+    state.events[state.next_event] = record;
     state.next_event = (state.next_event + 1) % MAX_EVENTS;
     if (state.event_count < MAX_EVENTS)
         ++state.event_count;
-    if (event->kind == KTLS_SETUP_ATTEMPT) {
-        active->last_setup = *event;
+    if (!record.generic_alert && !record.web_shell && record.ktls.kind == KTLS_SETUP_ATTEMPT) {
+        active->last_setup = record.ktls;
     } else {
         struct recorded_event *alert = &state.alerts[state.next_alert];
         memcpy(alert->id, active->detection.id, sizeof(alert->id));
         alert->sequence = ++state.sequence;
         alert->received_ms = clock_ns(CLOCK_REALTIME) / UINT64_C(1000000);
         alert->version = active->detection.version;
-        alert->event = *event;
+        alert->event = record;
         state.next_alert = (state.next_alert + 1) % MAX_ALERTS;
         if (state.alert_count < MAX_ALERTS)
             ++state.alert_count;
+        history_dirty = 1;
     }
     return 0;
 }
@@ -115,7 +251,7 @@ static void dashboard(FILE *out)
         if (!active->sensor)
             continue;
         fprintf(out, "  %s v%u | %s | %" PRIu64 " events\n", active->detection.id,
-                active->detection.version, active->detection.privilege ? "privilege" : "telemetry",
+                active->detection.version, package_mode(&active->detection),
                 active->total);
         if (active->last_setup.kind == KTLS_SETUP_ATTEMPT && active->last_setup.monotonic_ns) {
             fprintf(out, "    Latest kTLS attempt: PID %u, %s configuration\n",
@@ -124,19 +260,34 @@ static void dashboard(FILE *out)
     }
     fputs("\nRecent alerts\n", out);
     if (!state.alert_count)
-        fputs("  None observed since startup\n", out);
+        fputs("  No retained alerts\n", out);
     for (size_t i = 0; i < state.alert_count; ++i) {
         size_t index = (state.next_alert + MAX_ALERTS - state.alert_count + i) % MAX_ALERTS;
         struct recorded_event *alert = &state.alerts[index];
-        fprintf(out, "  %s: Privilege change after kTLS\n"
-                     "    PID %u, TID %u · EUID %u to %u · kTLS age %.3f s\n",
-                alert->id, alert->event.pid, alert->event.tid,
-                alert->event.old_euid, alert->event.new_euid,
-                (double)alert->event.ktls_age_ns / 1000000000);
+        if (alert->event.generic_alert) {
+            const struct alert_event *event = &alert->event.alert;
+            fprintf(out, "  %s: Signed rule match · evidence %u · PID %u · UID %u\n",
+                    alert->id, event->evidence, event->pid, event->uid);
+        } else if (alert->event.web_shell) {
+            const struct web_shell_event *event = &alert->event.web;
+            fprintf(out, "  %s: Shell execution under web service\n"
+                         "    %s (PID %u) under %s (PPID %u), UID %u\n",
+                    alert->id, web_shell_name(event->shell), event->pid,
+                    web_parent_name(event->parent), event->ppid, event->uid);
+        } else {
+            const struct ktls_event *event = &alert->event.ktls;
+            fprintf(out, "  %s: Privilege change after kTLS\n"
+                         "    PID %u, TID %u · EUID %u to %u · kTLS age %.3f s\n",
+                    alert->id, event->pid, event->tid, event->old_euid, event->new_euid,
+                    (double)event->ktls_age_ns / 1000000000);
+        }
+        fprintf(out, "    %s\n    %s\n", alert->event.text.description, alert->event.text.potential);
     }
     fputs("\nCoverage gaps\n", out);
     if (state.last_gap[0])
         fprintf(out, "  Last sensor operation failure: %s\n", state.last_gap);
+    if (state.history_gap)
+        fprintf(out, "  %s\n", state.history_gap);
     if (!enabled)
         fputs("  No active sensors\n", out);
     for (size_t i = 0; i < state.count; ++i) {
@@ -149,7 +300,7 @@ static void dashboard(FILE *out)
         if (sensor_counters(active->sensor, counts))
             fprintf(out, "  %s: coverage counters unavailable\n", active->detection.id);
         else if (counts[0] || counts[1])
-            fprintf(out, "  %s: %" PRIu64 " dropped events, %" PRIu64 " correlation errors\n",
+            fprintf(out, "  %s: %" PRIu64 " dropped events, %" PRIu64 " evidence errors\n",
                     active->detection.id, counts[0], counts[1]);
     }
 }
@@ -158,8 +309,8 @@ static void snapshot(FILE *out)
 {
     fprintf(out, "kernox-alerts-v1\t%" PRIu64 "\t%" PRIu64 "\n",
             state.started_ns, clock_ns(CLOCK_MONOTONIC));
-    if (state.last_gap[0])
-        fprintf(out, "load-gap\t%s\n", state.last_gap);
+    if (state.history_gap || state.last_gap[0])
+        fprintf(out, "load-gap\t%s\n", state.history_gap ? state.history_gap : state.last_gap);
 
     uint64_t dropped = 0, correlation_errors = 0;
     unsigned int read_failures = 0, counters_unavailable = 0;
@@ -169,7 +320,8 @@ static void snapshot(FILE *out)
         if (!active->sensor)
             continue;
         uint64_t counts[2];
-        alert_coverage |= active->detection.privilege && !active->read_failed;
+        alert_coverage |= (active->detection.privilege || active->detection.web_shell || active->detection.generic_alert) &&
+                          !active->read_failed;
         read_failures += active->read_failed != 0;
         if (sensor_counters(active->sensor, counts)) {
             ++counters_unavailable;
@@ -185,11 +337,28 @@ static void snapshot(FILE *out)
     for (size_t i = 0; i < state.alert_count; ++i) {
         const struct recorded_event *record =
             &state.alerts[(state.next_alert + MAX_ALERTS - state.alert_count + i) % MAX_ALERTS];
-        const struct ktls_event *event = &record->event;
+        if (record->event.generic_alert) {
+            const struct alert_event *event = &record->event.alert;
+            fprintf(out, "signed-alert\t%" PRIu64 "\t%s\t%u\t%" PRIu64 "\t%" PRIu64
+                    "\t%u\t%u\t%u\t%u\t%s\t%s\n", record->sequence, record->id, record->version,
+                    (uint64_t)event->monotonic_ns, record->received_ms, event->pid, event->tid,
+                    event->uid, event->evidence, record->event.text.description, record->event.text.potential);
+            continue;
+        }
+        if (record->event.web_shell) {
+            const struct web_shell_event *web = &record->event.web;
+            fprintf(out, "web-alert\t%" PRIu64 "\t%s\t%u\t%" PRIu64 "\t%" PRIu64
+                    "\t%u\t%u\t%u\t%u\t%u\t%u\t%s\t%s\n", record->sequence, record->id,
+                    record->version, (uint64_t)web->monotonic_ns, record->received_ms,
+                    web->pid, web->tid, web->uid, web->ppid, web->parent, web->shell,
+                    record->event.text.description, record->event.text.potential);
+            continue;
+        }
+        const struct ktls_event *event = &record->event.ktls;
         fprintf(out, "alert\t%" PRIu64 "\t%s\t%u\t%" PRIu64 "\t%" PRIu64
-                "\t%u\t%u\t%u\t%u\t%" PRIu64 "\n", record->sequence, record->id,
+                "\t%u\t%u\t%u\t%u\t%" PRIu64 "\t%s\t%s\n", record->sequence, record->id,
                 record->version, (uint64_t)event->monotonic_ns, record->received_ms, event->pid,
-                event->tid, event->old_euid, event->new_euid, (uint64_t)event->ktls_age_ns);
+                event->tid, event->old_euid, event->new_euid, (uint64_t)event->ktls_age_ns, record->event.text.description, record->event.text.potential);
     }
 }
 
@@ -258,7 +427,9 @@ static void list_rules(FILE *out)
     for (size_t i = 0; i < state.count; ++i) {
         const struct active *active = &state.active[i];
         fprintf(out, "%s  ·  v%u  ·  %s  ·  %s\n", active->detection.id, active->detection.version,
-                active->detection.privilege ? "Privilege correlation" : "Telemetry",
+                active->detection.generic_alert ? "Signed alert" :
+                    active->detection.web_shell ? "Behavior" :
+                    active->detection.privilege ? "Privilege correlation" : "Telemetry",
                 active->sensor ? "Enabled" : "Disabled");
     }
 }
@@ -310,7 +481,8 @@ static void handle_client(int fd, int read_only)
         return;
     struct response response = {};
     if ((request.operation == REQUEST_DASHBOARD || request.operation == REQUEST_EVENTS ||
-         request.operation == REQUEST_SNAPSHOT || request.operation == REQUEST_RULES) &&
+         request.operation == REQUEST_SNAPSHOT || request.operation == REQUEST_RULES ||
+         request.operation == REQUEST_INVENTORY) &&
         !request.count) {
         FILE *out = fmemopen(response.text, sizeof(response.text), "w");
         if (!out)
@@ -321,10 +493,36 @@ static void handle_client(int fd, int read_only)
             snapshot(out);
         } else if (request.operation == REQUEST_RULES) {
             list_rules(out);
+        } else if (request.operation == REQUEST_INVENTORY) {
+            for (size_t i = 0; i < state.count; ++i)
+                print_package_identity(out, &state.active[i].detection);
         } else {
             for (size_t i = 0; i < state.event_count; ++i) {
                 size_t index = (state.next_event + MAX_EVENTS - state.event_count + i) % MAX_EVENTS;
-                emit_ktls_event(out, &state.events[index], sizeof(state.events[index]));
+                struct sensor_event *record = &state.events[index];
+                if (record->generic_alert) {
+                    const struct alert_event *event = &record->alert;
+                    fprintf(out, "{\"event\":\"signed_rule_match\",\"classification\":\"alert\""
+                                 ",\"source\":\"%s\",\"monotonic_ns\":%" PRIu64
+                                 ",\"pid\":%u,\"tid\":%u,\"uid\":%u,\"evidence\":%u",
+                            record->source, (uint64_t)event->monotonic_ns, event->pid,
+                            event->tid, event->uid, event->evidence);
+                    write_alert_text(out, record->text.description, record->text.potential);
+                    fputs("}\n", out);
+                } else if (record->web_shell) {
+                    const struct web_shell_event *event = &record->web;
+                    fprintf(out, "{\"event\":\"web_service_shell_exec\",\"classification\":\"alert\""
+                                 ",\"source\":\"" WEB_SHELL_ID "\",\"monotonic_ns\":%" PRIu64
+                                 ",\"pid\":%u,\"tid\":%u,\"uid\":%u,\"ppid\":%u,"
+                                 "\"parent_family\":\"%s\",\"shell_name\":\"%s\"",
+                            (uint64_t)event->monotonic_ns, event->pid, event->tid, event->uid,
+                            event->ppid, web_parent_name(event->parent), web_shell_name(event->shell));
+                    write_alert_text(out, record->text.description, record->text.potential);
+                    fputs("}\n", out);
+                } else {
+                    emit_ktls_event_described(out, &record->ktls, sizeof(record->ktls),
+                                              record->text.description, record->text.potential);
+                }
             }
         }
         response.ok = !fclose(out);
@@ -398,7 +596,8 @@ static int open_listener(int dirfd, const char *name, mode_t mode)
     return listener;
 }
 
-static int run_daemon(const char *directory, const char *key_path, const char *dashboard_path)
+static int run_daemon(const char *directory, const char *key_path, const char *dashboard_path,
+                      const char *alert_directory)
 {
     int status = 1;
     int dirfd = open_directory(directory, 077);
@@ -432,6 +631,14 @@ static int run_daemon(const char *directory, const char *key_path, const char *d
     listeners[1].fd = open_listener(dashboard_fd, "status.sock", 0660);
     if (listeners[1].fd < 0)
         goto cleanup;
+    if (alert_directory) {
+        history_fd = open_directory(alert_directory, 077);
+        if (history_fd < 0 || flock(history_fd, LOCK_EX | LOCK_NB)) {
+            fputs("Alert history requires an unused, daemon-owned directory with private permissions.\n", stderr);
+            goto cleanup;
+        }
+        restore_alerts();
+    }
     state.started_ns = clock_ns(CLOCK_MONOTONIC);
     fputs("Kernox daemon ready\n", stderr);
 
@@ -441,6 +648,7 @@ static int run_daemon(const char *directory, const char *key_path, const char *d
             if (active->sensor && sensor_drain(active->sensor) < 0)
                 active->read_failed = 1;
         }
+        save_alerts();
         int ready = poll(listeners, 2, 50);
         if (ready < 0 && errno != EINTR) {
             perror("poll control socket");
@@ -456,9 +664,12 @@ static int run_daemon(const char *directory, const char *key_path, const char *d
             }
         }
     }
+    save_alerts();
     status = 0;
 
 cleanup:
+    if (history_fd >= 0)
+        close(history_fd);
     for (size_t i = 0; i < state.count; ++i)
         sensor_stop(state.active[i].sensor);
     if (listeners[0].fd >= 0) {
@@ -539,11 +750,12 @@ cleanup:
 
 void daemon_usage(FILE *out)
 {
-    fputs("  kernox daemon STATE_DIR TRUSTED_KEYRING DASHBOARD_DIR\n"
+    fputs("  kernox daemon STATE_DIR TRUSTED_KEYRING DASHBOARD_DIR [ALERT_HISTORY_DIR]\n"
           "  kernox load STATE_DIR PACKAGE_DIR [PACKAGE_DIR ...]\n"
           "  kernox dashboard DASHBOARD_DIR [--snapshot]\n"
           "  kernox events DASHBOARD_DIR\n"
           "  kernox rules DASHBOARD_DIR\n"
+          "  kernox inventory DASHBOARD_DIR\n"
           "  kernox rule CONTROL_DIR enable|disable ID\n", out);
 }
 
@@ -551,8 +763,8 @@ int daemon_command(int argc, char **argv)
 {
     if (argc < 2)
         return -1;
-    if (!strcmp(argv[1], "daemon") && argc == 5)
-        return run_daemon(argv[2], argv[3], argv[4]);
+    if (!strcmp(argv[1], "daemon") && (argc == 5 || argc == 6))
+        return run_daemon(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : NULL);
     if (!strcmp(argv[1], "load") && argc >= 4 && argc - 3 <= MAX_BATCH)
         return request_daemon(argv[2], REQUEST_LOAD, (uint32_t)(argc - 3), argv + 3);
     if (!strcmp(argv[1], "dashboard") && argc == 3)
@@ -563,6 +775,8 @@ int daemon_command(int argc, char **argv)
         return request_daemon(argv[2], REQUEST_EVENTS, 0, NULL);
     if (!strcmp(argv[1], "rules") && argc == 3)
         return request_daemon(argv[2], REQUEST_RULES, 0, NULL);
+    if (!strcmp(argv[1], "inventory") && argc == 3)
+        return request_daemon(argv[2], REQUEST_INVENTORY, 0, NULL);
     if (!strcmp(argv[1], "rule") && argc == 5) {
         if (!strcmp(argv[3], "enable"))
             return request_daemon(argv[2], REQUEST_ENABLE, 0, argv + 4);

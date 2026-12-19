@@ -165,7 +165,7 @@ static void usage(FILE *out)
 {
     fputs("Usage:\n"
           "  kernox exposure " KTLS_CVE " [--ubuntu-source RELEASE SOURCE]\n"
-          "  kernox verify-package ALERT_KEYRING PACKAGE_DIR\n"
+          "  kernox verify-package ALERT_KEYRING PACKAGE_DIR [--identity]\n"
           "  kernox integrity --sha256 DIGEST PATH\n", out);
     daemon_usage(out);
 }
@@ -180,13 +180,17 @@ int main(int argc, char **argv)
         usage(stdout);
         return 0;
     }
-    if (argc == 4 && !strcmp(argv[1], "verify-package")) {
+    if ((argc == 4 || (argc == 5 && !strcmp(argv[4], "--identity"))) &&
+        !strcmp(argv[1], "verify-package")) {
         struct package package;
         struct detection detection;
         if (read_verified_package(argv[2], argv[3], PACKAGE_ALERT, &package, &detection))
             return 1;
-        printf("Verified alert package %s v%u (%s)\n", detection.id, detection.version,
-               detection.privilege ? "privilege" : "telemetry");
+        if (argc == 5)
+            print_package_identity(stdout, &detection);
+        else
+            printf("Verified alert package %s v%u (%s)\n", detection.id, detection.version,
+                   package_mode(&detection));
         return 0;
     }
     int daemon_status = daemon_command(argc, argv);

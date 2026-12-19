@@ -1,0 +1,66 @@
+#!/usr/bin/python3
+"""Read-only package evidence for advisory rows in the local Kernox catalog."""
+import argparse
+import csv
+import functools
+import json
+from pathlib import Path
+import subprocess
+
+
+@functools.lru_cache(maxsize=None)
+def package(binary):
+    result = subprocess.run(
+        ["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status}\t${source:Package}\t${Version}\n", "--", binary],
+        capture_output=True, text=True, timeout=10)
+    rows = result.stdout.splitlines()
+    if result.returncode or len(rows) != 1:
+        return None
+    status, source, version = rows[0].split("\t")
+    return (source, version) if status == "installed" else None
+
+
+def assess(row, release, installed):
+    if release != row["ubuntu_release"]:
+        return "unsupported_release"
+    if installed is None:
+        return "no_matching_installed_package_evidence"
+    source, version = installed
+    if source != row["source"] or "ubuntu" not in version:
+        return "unknown_package_origin"
+    if row["fixed_version"] == "pending":
+        return "vendor_evaluation_pending"
+    comparison = subprocess.run(["/usr/bin/dpkg", "--compare-versions", version, "lt", row["fixed_version"]],
+                                capture_output=True, timeout=10).returncode
+    return {0: "below_vendor_fix", 1: "at_or_above_vendor_fix"}.get(comparison, "unknown_version")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--catalog", type=Path, default=Path("/usr/local/share/kernox/exposure.tsv"))
+    parser.add_argument("--cve")
+    args = parser.parse_args()
+    release = None
+    os_release = {}
+    for line in Path("/etc/os-release").read_text().splitlines():
+        name, equal, value = line.partition("=")
+        if equal and name in ("ID", "VERSION_ID"):
+            os_release[name] = value.strip('"')
+    if os_release.get("ID") == "ubuntu" and Path("/usr/bin/dpkg-query").is_file():
+        release = os_release.get("VERSION_ID")
+    with args.catalog.open(newline="") as catalog:
+        rows = [row for row in csv.DictReader(catalog, delimiter="\t")
+                if not args.cve or row["cve"] == args.cve]
+    if not rows:
+        parser.error("no matching advisory entry")
+    for row in rows:
+        observed = package(row["binary"]) if release == row["ubuntu_release"] else None
+        print(json.dumps({
+            **row, "assessment": assess(row, release, observed),
+            "installed_version": observed[1] if observed else None,
+            "runtime_attribution": "unavailable",
+        }))
+
+
+if __name__ == "__main__":
+    main()

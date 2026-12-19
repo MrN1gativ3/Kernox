@@ -2,12 +2,18 @@
 #define KERNOX_DASHBOARD_MODEL_H
 
 #include <glib.h>
+#include "alert_text.h"
 
 enum { DASHBOARD_MAX_ALERTS = 16 };
 
 struct dashboard_alert {
     char id[64];
+    struct alert_text text;
     guint64 sequence, version, monotonic_ns, received_ms, pid, tid, old_euid, new_euid, ktls_age_ns;
+    guint64 uid, ppid;
+    guint parent, shell;
+    gboolean web_shell, generic_alert;
+    guint64 evidence;
 };
 
 struct dashboard_snapshot {

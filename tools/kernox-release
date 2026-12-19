@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""Create a local Kernox archive from already signed alert bundles."""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = (
+    "LICENSE", "install.sh", "uninstall.sh", "build/kernox", "build/kernox-dashboard",
+    "tools/kernox-sync", "tools/kernox-exposure", "tools/kernox-diagnostics",
+    "detections/exposure.tsv", "desktop/local.kernox.Dashboard.desktop.in",
+    "assets/kernox.svg", "packaging/kernox.service", "packaging/desktop-session.sh",
+    "packaging/notify-desktop.sh", "desktop/panel/extension.js", "desktop/panel/metadata.json",
+    "desktop/panel/panel-symbolic.svg",
+)
+
+
+def create_release(keyring, source, output):
+    # Reuse sync's bounds, no-follow snapshot and verified identity checks.
+    sync = runpy.run_path(str(ROOT / "tools/kernox-sync"))
+    sources = sync["directories"](source)
+    if not sources:
+        raise ValueError("At least one signed bundle is required")
+    if os.path.lexists(output):
+        raise FileExistsError(f"Release output already exists: {output}")
+
+    with tempfile.TemporaryDirectory(prefix=".kernox-release-", dir=output.parent) as scratch:
+        work = Path(scratch)
+        release = work / "Kernox"
+        release.mkdir()
+        for path in FILES:
+            target = release / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / path, target)
+        shutil.copyfile(ROOT / "packaging/release-install.md", release / "README.md")
+
+        bundles = release / "bundles"
+        bundles.mkdir()
+        staged = []
+        for index, path in enumerate(sources, 1):
+            target = bundles / str(index)
+            sync["snapshot"](path, target)
+            staged.append(target)
+        # Verify with the exact CLI and bundle bytes shipped in the archive.
+        options = argparse.Namespace(kernox=str(release / "build/kernox"), keyring=str(keyring))
+        sync["verified"](options, staged)
+
+        archive = work / "release.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(release, arcname="Kernox")
+        os.link(archive, output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("keyring", type=Path, help="explicitly verified public keyring, kept out of the archive")
+    parser.add_argument("bundles", type=Path, help="directory containing ready-to-release signed bundles")
+    parser.add_argument("output", type=Path, help="new archive path in an existing directory")
+    args = parser.parse_args()
+    try:
+        create_release(args.keyring.absolute(), args.bundles, args.output.absolute())
+    except subprocess.CalledProcessError as error:
+        print(error.stderr.strip() or "Package verification failed", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f"Kernox release: {error}", file=sys.stderr)
+        return 1
+    print(f"Kernox archive created: {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -28,5 +28,24 @@ int main(void)
     g_assert_false(dashboard_parse_snapshot(telemetry, &snapshot));
     g_assert_cmpuint(snapshot.alert_count, ==, 1);
     g_assert_false(dashboard_parse_snapshot("kernox-alerts-v1\t100\t1000\n", &snapshot));
+    g_autofree char *web = g_strconcat(header,
+        "web-alert\t1\tweb-shell\t1\t900\t1797590000000\t23\t23\t33\t21\t1\t3\n", NULL);
+    g_assert_true(dashboard_parse_snapshot(web, &snapshot));
+    g_assert_true(snapshot.alerts[0].web_shell);
+    g_assert_cmpuint(snapshot.alerts[0].ppid, ==, 21);
+    g_autofree char *bad_web = g_strconcat(header,
+        "web-alert\t1\tCVE-2026-12345\t1\t900\t1797590000000\t23\t23\t33\t21\t1\t3\n", NULL);
+    g_assert_false(dashboard_parse_snapshot(bad_web, &snapshot));
+    g_autofree char *generic = g_strconcat(header,
+        "signed-alert\t1\tfixture-exec\t1\t900\t1797590000000\t12\t12\t1000\t1\n", NULL);
+    g_assert_true(dashboard_parse_snapshot(generic, &snapshot));
+    g_assert_true(snapshot.alerts[0].generic_alert);
+    g_assert_cmpuint(snapshot.alerts[0].evidence, ==, 1);
+    g_autofree char *described = g_strconcat(header,
+        "signed-alert\t1\tfixture-exec\t2\t900\t1797590000000\t12\t12\t1000\t1"
+        "\tObserved \"test\" evidence.\tPotential match worth reviewing.\n", NULL);
+    g_assert_true(dashboard_parse_snapshot(described, &snapshot));
+    g_assert_cmpstr(snapshot.alerts[0].text.description, ==, "Observed \"test\" evidence.");
+    g_assert_cmpstr(snapshot.alerts[0].text.potential, ==, "Potential match worth reviewing.");
     return 0;
 }

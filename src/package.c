@@ -129,6 +129,26 @@ static int good_signature(int keyring, const struct package *package)
     return valid;
 }
 
+static int read_rule_text(const char **cursor, const char *end, const char *prefix,
+                          char output[MAX_RULE_TEXT + 1])
+{
+    size_t length = strlen(prefix);
+    if ((size_t)(end - *cursor) <= length || memcmp(*cursor, prefix, length))
+        return 0;
+    const char *start = *cursor + length;
+    const char *line_end = memchr(start, '\n', (size_t)(end - start));
+    if (!line_end || line_end == start || line_end - start > MAX_RULE_TEXT)
+        return 0;
+    for (const char *p = start; p < line_end; ++p) {
+        if (*p < ' ' || *p > '~')
+            return 0;
+    }
+    memcpy(output, start, (size_t)(line_end - start));
+    output[line_end - start] = 0;
+    *cursor = line_end + 1;
+    return 1;
+}
+
 const char *verify_package(int keyring, const struct package *package,
                            enum package_lane lane, struct detection *out)
 {
@@ -149,15 +169,27 @@ const char *verify_package(int keyring, const struct package *package,
         return "invalid manifest";
     out->version = (unsigned int)strtoul(version, NULL, 10);
     out->privilege = !strcmp(mode, "privilege");
+    out->web_shell = !strcmp(abi, "kernox-web-shell-v1") &&
+        !strcmp(mode, "behavior") && !strcmp(out->id, "web-shell");
+    out->generic_alert = !strcmp(abi, "kernox-alert-v1") && !strcmp(mode, "alert") &&
+        strcmp(out->id, "web-shell") && strcmp(out->id, "ktls-scope");
     int allowed = lane == PACKAGE_ENFORCEMENT ?
         !strcmp(abi, "kernox-ktls-policy-v1") && !strcmp(mode, "enforce") && !strcmp(out->id, "ktls-scope") :
-        !strcmp(abi, "kernox-ktls-v1") && (out->privilege || !strcmp(mode, "telemetry"));
+        out->generic_alert || out->web_shell || (!strcmp(abi, "kernox-ktls-v1") && strcmp(out->id, "web-shell") &&
+        (out->privilege || !strcmp(mode, "telemetry")));
     int length = snprintf(canonical, sizeof(canonical),
                           "%s\nid=%s\nversion=%u\nmode=%s\nsha256=%s\n",
                           abi, out->id, out->version, mode, digest);
     if (!out->version || !allowed ||
-        strlen(digest) != 64 || length != (int)package->manifest_size ||
-        memcmp(canonical, manifest, package->manifest_size))
+        strlen(digest) != 64 || length < 0 || length > (int)package->manifest_size ||
+        memcmp(canonical, manifest, (size_t)length))
+        return "unsupported mode or noncanonical manifest";
+    out->text = (struct alert_text){0};
+    const char *cursor = manifest + length, *end = manifest + package->manifest_size;
+    if (cursor != end &&
+        (lane != PACKAGE_ALERT ||
+         !read_rule_text(&cursor, end, "description=", out->text.description) ||
+         !read_rule_text(&cursor, end, "potential=", out->text.potential) || cursor != end))
         return "unsupported mode or noncanonical manifest";
 
     unsigned char hash[EVP_MAX_MD_SIZE];
@@ -168,7 +200,45 @@ const char *verify_package(int keyring, const struct package *package,
     char actual[65];
     for (size_t i = 0; i < size; ++i)
         snprintf(actual + 2 * i, 3, "%02x", (unsigned int)hash[i]);
-    return strcmp(actual, digest) ? "sensor digest mismatch" : NULL;
+    if (strcmp(actual, digest))
+        return "sensor digest mismatch";
+    memcpy(out->digest, actual, sizeof(out->digest));
+    return NULL;
+}
+
+void print_package_identity(FILE *out, const struct detection *detection)
+{
+    fprintf(out, "%s\t%u\t%s\t%s\n", detection->id, detection->version,
+            package_mode(detection), detection->digest);
+}
+
+struct alert_text package_alert_text(const struct detection *detection)
+{
+    if (detection->text.description[0])
+        return detection->text;
+    if (detection->web_shell)
+        return (struct alert_text){
+            "A shell executed with an immediate parent that matched a web service task name.",
+            "Potential unexpected shell activity. Legitimate application tasks can also match.",
+        };
+    if (detection->privilege)
+        return (struct alert_text){
+            "A process changed to effective UID 0 after a recent kTLS configuration attempt.",
+            "Potential privilege escalation. Authorized transitions can also match.",
+        };
+    return (struct alert_text){
+        "The signed rule matched its runtime evidence conditions.",
+        "Potential security-relevant activity. Review the rule documentation and recorded evidence.",
+    };
+}
+
+const char *package_mode(const struct detection *detection)
+{
+    if (detection->generic_alert)
+        return "alert";
+    if (detection->web_shell)
+        return "behavior";
+    return detection->privilege ? "privilege" : "telemetry";
 }
 
 int read_verified_package(const char *key_path, const char *directory, enum package_lane lane,

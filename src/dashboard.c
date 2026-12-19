@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "dashboard_model.h"
+#include "web_shell.h"
 
 #define LOGO "/org/kernox/icons/scalable/apps/kernox.svg"
 #define DIRTY_WRAP "CVE-2026-145930"
@@ -20,7 +21,7 @@ struct dashboard_ui {
     GCancellable *cancel;
     guint timer;
     gboolean pending, manual_refresh, paused, connected, checked, alerts_connected, alerts_checked;
-    gboolean rendering, requesting_rules;
+    gboolean rendering, requesting_rules, synthetic;
     gint64 received_us, rules_received_us;
     guint64 selected;
     struct dashboard_snapshot snapshot;
@@ -176,6 +177,15 @@ static void fact(GtkGrid *grid, int row, const char *name, const char *value)
 #endif
 }
 
+static const char *alert_title(const struct dashboard_alert *alert)
+{
+    if (alert->generic_alert)
+        return "Potential security-relevant activity";
+    if (alert->web_shell)
+        return "Potential unexpected shell activity";
+    return "Potential privilege escalation after kTLS";
+}
+
 static void render_detail(struct dashboard_ui *ui, const struct dashboard_alert *alert)
 {
     clear_box(ui->detail);
@@ -183,10 +193,17 @@ static void render_detail(struct dashboard_ui *ui, const struct dashboard_alert 
         return;
 
     append(ui->detail, label("OBSERVED ALERT", "alert-label"), FALSE);
-    append(ui->detail, label("Privilege change after kTLS", "heading"), FALSE);
-    append(ui->detail, label(
-        "Kernox observed an incoming effective UID of 0 at commit_creds after a recent kTLS setup attempt in the same process. Authorized transitions can produce this alert.",
-        "evidence"), FALSE);
+    append(ui->detail, label(alert_title(alert), "heading"), FALSE);
+    const char *description = alert->text.description[0] ? alert->text.description :
+        alert->generic_alert ? "The signed eBPF rule reported a match. Consult its documentation for the evidence code." :
+        alert->web_shell ? "A shell executed with an immediate parent matching a web service task name." :
+        "A process changed to effective UID 0 after a recent kTLS configuration attempt.";
+    const char *potential = alert->text.potential[0] ? alert->text.potential :
+        "Review the recorded evidence and rule context before attributing this activity.";
+    append(ui->detail, label("Rule description", "subheading"), FALSE);
+    append(ui->detail, label(description, "evidence"), FALSE);
+    append(ui->detail, label("Possible interpretation", "subheading"), FALSE);
+    append(ui->detail, label(potential, "muted"), FALSE);
 
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(grid), 9);
@@ -203,19 +220,39 @@ static void render_detail(struct dashboard_ui *ui, const struct dashboard_alert 
     g_autofree char *wall_time = wall ? g_date_time_format(wall, "%Y-%m-%d %H:%M:%S %Z") : g_strdup("Unavailable");
     fact(GTK_GRID(grid), 0, "Source detection", source);
     fact(GTK_GRID(grid), 1, "Triggering process", process);
-    fact(GTK_GRID(grid), 2, "Effective UID", uids);
-    fact(GTK_GRID(grid), 3, "Prior kTLS attempt", prior);
+    if (alert->generic_alert) {
+        g_autofree char *uid = g_strdup_printf("%" G_GUINT64_FORMAT, alert->uid);
+        g_autofree char *evidence = g_strdup_printf("%" G_GUINT64_FORMAT, alert->evidence);
+        fact(GTK_GRID(grid), 2, "UID", uid);
+        fact(GTK_GRID(grid), 3, "Rule evidence code", evidence);
+    } else if (alert->web_shell) {
+        g_autofree char *parent = g_strdup_printf("%s · PPID %" G_GUINT64_FORMAT,
+                                                web_parent_name(alert->parent), alert->ppid);
+        g_autofree char *shell = g_strdup_printf("%s · UID %" G_GUINT64_FORMAT,
+                                               web_shell_name(alert->shell), alert->uid);
+        fact(GTK_GRID(grid), 2, "Shell", shell);
+        fact(GTK_GRID(grid), 3, "Immediate parent", parent);
+    } else {
+        fact(GTK_GRID(grid), 2, "Effective UID", uids);
+        fact(GTK_GRID(grid), 3, "Prior kTLS attempt", prior);
+    }
     fact(GTK_GRID(grid), 4, "Kernel monotonic time", mono);
     fact(GTK_GRID(grid), 5, "Daemon receipt", wall_time);
 
     append(ui->detail, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE);
     append(ui->detail, label("Process context", "subheading"), FALSE);
     append(ui->detail, label(
+        alert->web_shell ?
+        "Shell and parent families are based on kernel task names. Arguments, paths and descendants are not collected." :
         "Executable, arguments, parent and children are unavailable. This sensor records the triggering PID and TID. Kernox avoids looking up later processes that may have reused those IDs.",
         "muted"), FALSE);
     append(ui->detail, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE);
     append(ui->detail, label("Vulnerability context", "subheading"), FALSE);
-    if (!strcmp(alert->id, DIRTY_WRAP)) {
+    if (alert->generic_alert) {
+        append(ui->detail, label("See the signed rule documentation for vulnerability attribution and limits.", "muted"), FALSE);
+    } else if (alert->web_shell) {
+        append(ui->detail, label("This behavioral alert does not identify a specific vulnerability.", "muted"), FALSE);
+    } else if (!strcmp(alert->id, DIRTY_WRAP)) {
         append(ui->detail, label("Dirty Wrap · " DIRTY_WRAP, "evidence"), FALSE);
         append(ui->detail, label(
             "The Linux kernel TLS flaw can let a local unprivileged user modify cached contents of a read-only file. This alert records a credential transition correlated with kTLS activity. Dirty Wrap attribution remains unverified.",
@@ -282,7 +319,8 @@ static void render_queue(struct dashboard_ui *ui, gboolean rebuild)
         for (guint i = 0; i < count; ++i) {
             GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(ui->list), (int)i);
             GtkWidget *time = g_object_get_data(G_OBJECT(row), "age");
-            g_autofree char *age = age_text(ui->snapshot.now_ns, ui->snapshot.alerts[count - i - 1].monotonic_ns);
+            g_autofree char *age = age_text((guint64)g_get_real_time() * 1000,
+                                                ui->snapshot.alerts[count - i - 1].received_ms * 1000000);
             set_text(time, age);
         }
         return;
@@ -305,14 +343,19 @@ static void render_queue(struct dashboard_ui *ui, gboolean rebuild)
         GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
         GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         GtkWidget *time = label("", "caption");
-        g_autofree char *age = age_text(ui->snapshot.now_ns, alert->monotonic_ns);
+        g_autofree char *age = age_text((guint64)g_get_real_time() * 1000, alert->received_ms * 1000000);
         set_text(time, age);
         append(top, label("ALERT", "alert-label"), TRUE);
         append(top, time, FALSE);
         append(content, top, FALSE);
-        append(content, label("Privilege change after kTLS", "subheading"), FALSE);
-        g_autofree char *identity = g_strdup_printf("PID %" G_GUINT64_FORMAT "  ·  EUID %" G_GUINT64_FORMAT " → %" G_GUINT64_FORMAT,
-                                                   alert->pid, alert->old_euid, alert->new_euid);
+        append(content, label(alert_title(alert), "subheading"), FALSE);
+        g_autofree char *identity = alert->generic_alert ?
+            g_strdup_printf("PID %" G_GUINT64_FORMAT " · Evidence %" G_GUINT64_FORMAT, alert->pid, alert->evidence) :
+            alert->web_shell ?
+            g_strdup_printf("%s · PID %" G_GUINT64_FORMAT " · UID %" G_GUINT64_FORMAT,
+                            web_shell_name(alert->shell), alert->pid, alert->uid) :
+            g_strdup_printf("PID %" G_GUINT64_FORMAT " · EUID %" G_GUINT64_FORMAT " → %" G_GUINT64_FORMAT,
+                            alert->pid, alert->old_euid, alert->new_euid);
         append(content, label(identity, "mono"), FALSE);
         g_autofree char *source = g_strdup_printf("%s · v%" G_GUINT64_FORMAT, alert->id, alert->version);
         GtkWidget *source_label = label(source, "caption");
@@ -360,11 +403,11 @@ static void render_alert_view(struct dashboard_ui *ui)
     switch (view) {
     case DASHBOARD_DISCONNECTED:
         set_text(ui->empty_title, "Daemon unavailable");
-        set_text(ui->empty_body, "Check that the Kernox daemon is running and your user can read its status socket.");
+        set_text(ui->empty_body, "The daemon status socket is unavailable. Check the Kernox service log for startup errors. On a fresh install, configure trusted signer and dashboard access before starting the service.");
         break;
     case DASHBOARD_NO_COVERAGE:
         set_text(ui->empty_title, "No active alert coverage");
-        set_text(ui->empty_body, "Check Rules for a verified privilege-correlation rule. Telemetry-only rules do not produce alerts.");
+        set_text(ui->empty_body, "Check Rules for an enabled alert-producing package. Telemetry-only rules do not produce alerts.");
         break;
     case DASHBOARD_QUIET:
         set_text(ui->empty_title, "No recent alerts");
@@ -401,7 +444,7 @@ static void render_status(struct dashboard_ui *ui)
             if (coverage->len)
                 g_string_append(coverage, " · ");
             g_string_append_printf(coverage, "Coverage gaps · %" G_GUINT64_FORMAT " dropped, %" G_GUINT64_FORMAT
-                " correlation errors, %" G_GUINT64_FORMAT " read failures, %" G_GUINT64_FORMAT " unavailable counters",
+                " evidence errors, %" G_GUINT64_FORMAT " read failures, %" G_GUINT64_FORMAT " unavailable counters",
                 data->dropped, data->correlation_errors, data->read_failures, data->counters_unavailable);
         }
         if (data->load_gap[0]) {
@@ -469,6 +512,8 @@ static void read_snapshot(GObject *object, GAsyncResult *result, gpointer user_d
         ui->snapshot = next;
         ui->received_us = g_get_monotonic_time();
         render_queue(ui, rebuild);
+        if (new_instance && ui->synthetic && next.alert_count)
+            selected(GTK_LIST_BOX(ui->list), gtk_list_box_get_row_at_index(GTK_LIST_BOX(ui->list), 0), ui);
     }
     render_status(ui);
 }
@@ -567,8 +612,8 @@ static void activate(GtkApplication *app, gpointer user_data)
         return;
     }
     GtkWidget *window = gtk_application_window_new(app);
-    gtk_window_set_title(GTK_WINDOW(window), "Kernox");
-    gtk_window_set_default_size(GTK_WINDOW(window), 768, 432);
+    gtk_window_set_title(GTK_WINDOW(window), ui->synthetic ? "Kernox — Synthetic test" : "Kernox");
+    gtk_window_set_default_size(GTK_WINDOW(window), 768, 520);
     gtk_widget_set_size_request(window, 440, 380);
     style(window, "kernox");
 
@@ -711,10 +756,26 @@ static void activate(GtkApplication *app, gpointer user_data)
     gtk_window_present(GTK_WINDOW(window));
 }
 
+static void quit_dashboard(GSimpleAction *action, GVariant *parameter, gpointer app)
+{
+    (void)action;
+    (void)parameter;
+    g_application_quit(G_APPLICATION(app));
+}
+
 int main(int argc, char **argv)
 {
-    if (argc > 2 || !getuid() || !geteuid()) {
-        g_printerr("Run as a normal user: kernox-dashboard [DASHBOARD_DIR]\n");
+    if (argc == 2 && !strcmp(argv[1], "--quit") && getuid() && geteuid()) {
+        g_autoptr(GtkApplication) app = gtk_application_new("local.kernox.Dashboard", 0);
+        if (!g_application_register(G_APPLICATION(app), NULL, NULL))
+            return 1;
+        if (g_application_get_is_remote(G_APPLICATION(app)))
+            g_action_group_activate_action(G_ACTION_GROUP(app), "quit", NULL);
+        return 0;
+    }
+    gboolean synthetic = argc == 3 && !strcmp(argv[1], "--synthetic");
+    if ((!synthetic && argc > 2) || !getuid() || !geteuid()) {
+        g_printerr("Run as a normal user: kernox-dashboard [DASHBOARD_DIR | --synthetic DASHBOARD_DIR]\n");
         return 2;
     }
     g_autofree char *self = g_file_read_link("/proc/self/exe", NULL);
@@ -722,11 +783,16 @@ int main(int argc, char **argv)
         return 1;
     g_autofree char *bin = g_path_get_dirname(self);
     struct dashboard_ui ui = {
-        .directory = argc == 2 ? argv[1] : "/run/kernox/dashboard",
+        .directory = synthetic ? argv[2] : argc == 2 ? argv[1] : "/run/kernox/dashboard",
+        .synthetic = synthetic,
         .client = g_build_filename(bin, "kernox", NULL),
         .cancel = g_cancellable_new(),
     };
-    g_autoptr(GtkApplication) app = gtk_application_new("local.kernox.Dashboard", 0);
+    g_autoptr(GtkApplication) app = gtk_application_new(synthetic ? "local.kernox.SyntheticDashboard" : "local.kernox.Dashboard",
+                                                        synthetic ? G_APPLICATION_NON_UNIQUE : 0);
+    g_autoptr(GSimpleAction) quit = g_simple_action_new("quit", NULL);
+    g_signal_connect(quit, "activate", G_CALLBACK(quit_dashboard), app);
+    g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(quit));
     g_signal_connect(app, "activate", G_CALLBACK(activate), &ui);
     int status = g_application_run(G_APPLICATION(app), 1, argv);
     g_cancellable_cancel(ui.cancel);

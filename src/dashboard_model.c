@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "dashboard_model.h"
+#include "web_shell.h"
 
 enum dashboard_alert_view dashboard_alert_view(const struct dashboard_snapshot *snapshot,
                                                 gboolean checked, gboolean connected)
@@ -34,15 +35,47 @@ static gboolean source_id(const char *value, char id[64])
 
 static gboolean parse_alert(char **field, struct dashboard_alert *alert)
 {
-    return unsigned_field(field[1], &alert->sequence) && alert->sequence > 0 &&
+    if (!(unsigned_field(field[1], &alert->sequence) && alert->sequence > 0 &&
            source_id(field[2], alert->id) &&
            unsigned_field(field[3], &alert->version) && alert->version > 0 &&
            unsigned_field(field[4], &alert->monotonic_ns) &&
            unsigned_field(field[5], &alert->received_ms) &&
-           unsigned_field(field[6], &alert->pid) && unsigned_field(field[7], &alert->tid) &&
+           unsigned_field(field[6], &alert->pid) && unsigned_field(field[7], &alert->tid)))
+        return FALSE;
+    if (!strcmp(field[0], "signed-alert")) {
+        alert->generic_alert = TRUE;
+        return alert->monotonic_ns && unsigned_field(field[8], &alert->uid) &&
+               unsigned_field(field[9], &alert->evidence) && alert->evidence;
+    }
+    if (!strcmp(field[0], "web-alert")) {
+        guint64 parent, shell;
+        if (strcmp(alert->id, WEB_SHELL_ID) || !alert->pid ||
+            !unsigned_field(field[8], &alert->uid) ||
+            !unsigned_field(field[9], &alert->ppid) || !alert->ppid ||
+            !unsigned_field(field[10], &parent) || parent > WEB_NGINX || !web_parent_name(parent) ||
+            !unsigned_field(field[11], &shell) || shell > SHELL_FISH || !web_shell_name(shell))
+            return FALSE;
+        alert->web_shell = TRUE;
+        alert->parent = (guint)parent;
+        alert->shell = (guint)shell;
+        return TRUE;
+    }
+    return strcmp(alert->id, WEB_SHELL_ID) &&
            unsigned_field(field[8], &alert->old_euid) && alert->old_euid > 0 &&
            unsigned_field(field[9], &alert->new_euid) && alert->new_euid == 0 &&
            unsigned_field(field[10], &alert->ktls_age_ns);
+}
+
+static gboolean copy_rule_text(const char *value, char destination[MAX_RULE_TEXT + 1])
+{
+    if (!*value || strlen(value) > MAX_RULE_TEXT)
+        return FALSE;
+    for (const char *p = value; *p; ++p) {
+        if (*p < ' ' || *p > '~')
+            return FALSE;
+    }
+    g_strlcpy(destination, value, MAX_RULE_TEXT + 1);
+    return TRUE;
 }
 
 gboolean dashboard_parse_snapshot(const char *text, struct dashboard_snapshot *snapshot)
@@ -63,9 +96,15 @@ gboolean dashboard_parse_snapshot(const char *text, struct dashboard_snapshot *s
     for (guint i = 1; lines[i] && lines[i + 1]; ++i) {
         g_auto(GStrv) field = g_strsplit(lines[i], "\t", -1);
         guint count = g_strv_length(field);
-        if (count == 11 && !strcmp(field[0], "alert") && next.alert_count < DASHBOARD_MAX_ALERTS) {
+        guint fields = !strcmp(field[0], "alert") ? 11 :
+            !strcmp(field[0], "signed-alert") ? 10 : !strcmp(field[0], "web-alert") ? 12 : 0;
+        if (fields && (count == fields || count == fields + 2) &&
+            next.alert_count < DASHBOARD_MAX_ALERTS) {
             struct dashboard_alert *alert = &next.alerts[next.alert_count];
             if (!parse_alert(field, alert) ||
+                (count == fields + 2 &&
+                 (!copy_rule_text(field[fields], alert->text.description) ||
+                  !copy_rule_text(field[fields + 1], alert->text.potential))) ||
                 (next.alert_count && alert[-1].sequence >= alert->sequence))
                 return FALSE;
             ++next.alert_count;

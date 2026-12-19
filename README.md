@@ -2,305 +2,72 @@
   <img src="./assets/kernox.png" alt="Kernox" width="100%">
 </p>
 
-<p align="center">
-  <strong>eBPF-based Linux kernel security monitoring</strong>
-</p>
+<p align="center"><strong>Runtime protection. Beyond patching.</strong></p>
 
----
+Kernox is an alert-only Linux eBPF monitor with a local desktop dashboard.
+It loads signed detection bundles and restores the approved set on restart.
 
-## Overview
+## Install
 
-Kernox is a lightweight, eBPF-based Linux security monitoring tool designed to load signed detection packages and monitor suspicious kernel-level activity in real time.
-
-It provides a signed detection loader, command-line diagnostics, and a native GTK console for reviewing alerts and coverage.
-
-Kernox currently operates in alert-only mode.
-
-## Features
-
-- **eBPF-based monitoring** — Observe kernel-level activity in real time.
-- **Modular detections** — Load supported detection packages without restarting the daemon.
-- **Signed detection packages** — OpenPGP signature verification and SHA-256 integrity validation.
-- **Behavioral detection** — Correlate kernel events to identify suspicious activity.
-- **Native GTK alert console** — Review recent alerts, the evidence behind them, and coverage gaps.
-- **Vulnerability exposure assessment** — Inspect kernel inventory against supported advisory data.
-- **File integrity verification** — Verify files against trusted SHA-256 digests.
-- **Local communication** — Separate control and monitoring interfaces using Unix domain sockets.
-
-## Architecture
-
-```text
-              Signed Detection Packages
-                         |
-               Signature Verification
-                         |
-                  Kernox Daemon
-                         |
-                 eBPF Sensor Layer
-                         |
-                   Linux Kernel
-                         |
-                 Ring Buffer Events
-                         |
-               Telemetry & Correlation
-                         |
-               +---------+---------+
-               |                   |
-              CLI            GTK Dashboard
-```
-
-## Supported Detections
-
-| Vulnerability | Detection Coverage |
-|---------------|--------------------|
-| CVE-2026-145930 (Dirty Wrap) | kTLS configuration attempts and subsequent privilege changes |
-
-### Dirty Wrap — CVE-2026-145930
-
-The initial detection package monitors kernel TLS activity and credential transitions.
-
-Two monitoring modes are available:
-
-- **Telemetry** — Monitors kTLS configuration attempts.
-- **Privilege** — Correlates kTLS activity with subsequent transitions from a non-root effective UID to root.
-
-Privilege correlation operates within a 30-second window for the same process.
-
-These behavioral signals do not independently confirm successful exploitation of the vulnerability.
-
-**References:**
-
-- [Ubuntu Security Advisory](https://ubuntu.com/security/CVE-2026-145930)
-- [Red Hat Security Advisory](https://access.redhat.com/security/cve/cve-2026-145930)
-
-## Build and Installation
-
-### Fedora
-
-Install the required dependencies:
-
-```bash
-sudo dnf install gcc make clang libbpf-devel \
-    openssl-devel pkgconf-pkg-config kernel-headers \
-    glibc-devel glib2-devel gnupg2 diffutils python3 gtk4-devel
-```
-
-Build Kernox:
-
-```bash
-make
-make dashboard
-```
-
-Run the test suite:
-
-```bash
-make test
-```
-
-### Requirements
-
-- Linux kernel with BTF and supported eBPF hooks
-- libbpf
-- OpenSSL
-- GnuPG (`gpgv`)
-- GTK4 or GTK3 (optional, for the dashboard)
-- BPF loading and attachment privileges
-
-The CLI and daemon can be built without GTK.
-
-## Detection Packages
-
-Kernox uses signed detection packages to ensure that only authenticated and integrity-verified eBPF objects are loaded.
-
-Each detection package contains three files:
-
-```text
-dirty-wrap-v1/
-├── sensor.bpf.o
-├── manifest
-└── manifest.sig
-```
-
-The manifest defines the sensor ABI, detection ID, version, monitoring mode, and SHA-256 digest of the compiled eBPF object.
-
-### Create and sign an alert package
-
-Run `make package-alert` on the build machine. It writes a fresh
-`build/packages/dirty-wrap-v1` directory containing the ELF and manifest.
-Use the same compiler and kernel headers to reproduce the build. To opt in to
-credential correlation, set `mode=privilege` in the manifest before signing.
-
-On the signing machine, confirm `MAINTAINER_FINGERPRINT` is the approved alert
-signer's fingerprint. Export only the public key and keep the export local.
+On Fedora, install the build dependencies, build as your regular user, then
+install the application.
 
 ```sh
-alert=build/packages/dirty-wrap-v1
-gpg --local-user "$MAINTAINER_FINGERPRINT" --detach-sign \
-    --output "$alert/manifest.sig" "$alert/manifest"
-gpg --export "$MAINTAINER_FINGERPRINT" > /path/to/local/maintainers.gpg
-./build/kernox verify-package /path/to/local/maintainers.gpg "$alert"
+sudo dnf install gcc make clang libbpf-devel openssl-devel pkgconf-pkg-config \
+    kernel-headers glibc-devel glib2-devel gnupg2 diffutils python3 gtk4-devel
+./build.sh
 ```
 
-The [scoped enforcement candidate](detections/CVE-2026-145930/enforcement/README.md)
-uses a separate ABI, manifest mode, and enforcement signer trust store. Its
-source is available for review. The daemon and dashboard remain alert-only.
-
-Only reviewed detection packages should be signed. Keep the maintainer's private key on the signing machine.
-
-## Usage
-
-### Start the Daemon
-
-Verify the maintainer's public-key fingerprint through a trusted channel before installing the keyring.
-
-```bash
-sudo install -d -m 0755 /run/kernox /etc/kernox
-sudo install -d -m 0700 /run/kernox/control
-sudo install -d -m 0750 -g "$(id -gn)" /run/kernox/dashboard
-sudo install -m 0600 maintainers.gpg /etc/kernox/maintainers.gpg
-
-sudo ./build/kernox daemon \
-    /run/kernox/control \
-    /etc/kernox/maintainers.gpg \
-    /run/kernox/dashboard
-```
-
-### Load a Detection
-
-```bash
-sudo ./build/kernox load \
-    /run/kernox/control \
-    ./dirty-wrap-v1
-```
-
-Detection packages are verified before loading. Failed batch loads are rolled back without affecting previously active detections.
-
-### Launch the Dashboard
-
-```bash
-./build/kernox-dashboard /run/kernox/dashboard
-```
-
-To add **Kernox** to your desktop's application grid, run `make install-desktop`
-as your normal user. It installs the binaries under `~/.local/bin` and the
-launcher and icon under your user data directory. The launcher connects to
-`/run/kernox/dashboard`. Pass a different directory when launching from a
-terminal. In a normal desktop session, launching Kernox again focuses the
-open dashboard.
-
-To update an existing launcher installation, close the running Kernox window,
-then run `make install-desktop` from the workspace and reopen Kernox. This
-replaces both user-level binaries in `~/.local/bin`. If the daemon predates
-the Rules status operation, its administrator must restart it with the new
-binary and reload verified packages. The desktop install does not restart it.
-
-For a top-panel icon on **GNOME Shell 51**, install and enable the optional
-extension as your normal user:
+Download and unpack the maintainer-signed release bundles, then verify the
+maintainer's public-key fingerprint through a trusted channel. The public
+key can be distributed separately from the release bundles. The installer uses the invoking account’s primary Linux group for read-only dashboard access. The first install with bundles
+configures trust, starts the service immediately, and syncs the verified rules. Kernox stays disabled at boot.
 
 ```sh
-make panel
-gnome-extensions install ./build/kernox-panel@local.kernox.shell-extension.zip
-gnome-extensions enable kernox-panel@local.kernox
+sudo ./install.sh /path/to/verified-maintainers.gpg
+kernox-dashboard
 ```
 
-If GNOME on Wayland has yet to discover the installed extension, sign out
-and back in before enabling it. Click the panel mark to open or focus Kernox.
-The icon is a launcher. Connection and coverage status are shown in the
-dashboard. Disable it with `gnome-extensions disable kernox-panel@local.kernox`.
+Run the installer from the extracted release directory. It automatically
+loads every approved package under `./bundles`. Each package contains the
+released manifest, signature, and eBPF object. Kernox verifies the released
+signatures before attaching rules and restores up to 16 approved bundles on
+restart. Enforcement packages are excluded.
 
-The GTK console runs without root privileges and refreshes every two seconds over the daemon's read-only Unix socket. Alerts opens in a compact layout. Select an alert to open its scrollable details, then use **Back to alerts** to return to the list. Details include source and version, triggering PID and TID, effective UID transition, prior kTLS timing, kernel monotonic timestamp, and local wall-clock receipt time. The most recent 16 alerts are retained in memory. Ordinary kTLS events and the detection inventory are available through the CLI below.
+Once the key is configured, run `sudo ./install.sh` to update and enable the
+shipped and previously approved rules. For packages in a different directory,
+use `sudo ./install.sh --bundles /path/to/signed-bundles`.
 
-**Rules** lists the verified bundles retained by the running daemon, including disabled rules. To change a rule, use the daemon owner's authenticated control socket. For a root-owned daemon using the example paths:
+If the dashboard cannot connect, check group membership and
+`systemctl status kernox.service`. For signature or attachment failures, run
+`sudo journalctl -u kernox.service -n 50`.
+
+On GNOME Shell 51, the Kernox panel menu can open or quit the dashboard and
+hide the icon. Its enabled-rule count refreshes automatically. Installation
+tries to enable the extension for the invoking desktop user. If GNOME has
+yet to discover the extension, sign out and back in, then enable **Kernox
+Panel** in Extensions. Uninstall removes the system extension.
+
+## Synthetic tests
 
 ```sh
-sudo ./build/kernox rule /run/kernox/control disable CVE-2026-145930
-sudo ./build/kernox rule /run/kernox/control enable CVE-2026-145930
-./build/kernox rules /run/kernox/dashboard
+python3 tests/sensors.py --cves
+python3 tests/sensors.py --dashboard
 ```
 
-Disabling detaches that rule's probes and discards any undrained records. Previously received alerts stay visible. Re-enabling attaches the verified bytes retained in memory and starts with empty kernel correlation state. A failed reattach leaves the rule disabled. Rules and enabled states belong to the running daemon and are cleared on restart. The GTK app displays the confirmed state and leaves changes to the admin CLI.
+The script uses disposable keys and a test daemon. It exercises synthetic
+matches and benign look-alikes per CVE candidate. The dashboard option opens
+a separate GTK window connected to the synthetic daemon. Close it to end the test. See the [detection catalog](detections/README.md) for rule coverage.
 
-**Pause** freezes the displayed snapshot. **Refresh now** requests one snapshot, including while paused. **Resume** returns to automatic refresh. The status line shows the connection, snapshot freshness, and coverage. Blocking is disabled.
+## Alert history
 
-The signed sensor ABI carries no executable, command line, parent, or child details. Kernox leaves those fields unavailable because looking up a PID after receipt can identify a different process. The alert view includes reviewed Dirty Wrap advisory context for the matching source. A privilege transition after kTLS activity can be legitimate, and exploitation attribution remains unverified.
+The service retains its 16 most recent alerts in `/var/lib/kernox/alerts.v1`.
+The dashboard restores them after a restart. Routine telemetry is kept only
+in the running daemon’s recent events buffer.
 
-Rebuild and restart the daemon before using this version of the console. Older daemons lack the alerts-only snapshot operation.
+## Update or uninstall
 
-### View Status
+After rebuilding, run `sudo ./install.sh`. To remove the application, run
+`sudo ./uninstall.sh`. Trust settings, approved bundles, and alert history are retained.
 
-```bash
-./build/kernox dashboard /run/kernox/dashboard
-```
-
-### View Events
-
-```bash
-./build/kernox events /run/kernox/dashboard
-```
-
-## Additional Capabilities
-
-### Vulnerability Exposure Assessment
-
-Inspect the running kernel and retrieve supported vulnerability advisory information:
-
-```bash
-./build/kernox exposure CVE-2026-145930
-```
-
-Exposure assessment is independent of runtime detection. Verify the running kernel package against current vendor advisories to determine its patch status.
-
-### File Integrity Verification
-
-Compare a file against a trusted SHA-256 digest:
-
-```bash
-./build/kernox integrity \
-    --sha256 "$trusted_digest" \
-    /path/to/protected-file
-```
-
-A digest mismatch generates a generic integrity alert.
-
-## Security Model
-
-- Detection packages require a trusted OpenPGP signature.
-- Compiled eBPF objects undergo integrity verification before loading.
-- Control and monitoring interfaces use separate Unix domain sockets.
-- Dashboard access does not require root privileges.
-- No network-facing service is exposed.
-- Unsigned detection packages are not supported.
-
-Signatures establish package authenticity and integrity, not the safety of signed eBPF code. Maintainers must review detection artifacts before signing them.
-
-## Current Limitations
-
-- Single-host monitoring.
-- Alert-only operation without active blocking.
-- Runtime events and alerts are retained in memory.
-- Detection packages must use a supported sensor ABI.
-- CVE-specific exploitation attribution remains unverified.
-- Exposure assessment does not independently establish kernel patch status.
-
-## Contributing
-
-Contributions are welcome in the following areas:
-
-- Linux kernel vulnerability research
-- eBPF-based detection development
-- Behavioral detection and event correlation
-- Detection validation and testing
-- Dashboard improvements
-
-All detection contributions should include documented detection logic, known limitations, and validation results.
-
-Run `make test` before submitting changes.
-
----
-
-<p align="center">
-  <strong>K E R N O X</strong>
-  <br>
-  Runtime protection. Beyond patching.
-</p>
+Maintainers can build a [verified release archive](packaging/README.md).

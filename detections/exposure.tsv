@@ -1,0 +1,16 @@
+cve	evidence_date	ubuntu_release	binary	source	fixed_version	advisory	description
+CVE-2026-129182	2026-11-23	26.04	php8.5-fpm	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	Worker shutdown memory safety
+CVE-2026-129538	2026-11-23	26.04	php8.5-cgi	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	CGI path handling memory safety
+CVE-2026-129292	2026-11-23	26.04	php8.5-fpm	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	PHP-FPM status page output handling
+CVE-2026-129289	2026-11-23	26.04	php8.5-fpm	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	PHP-FPM persistent request handling
+CVE-2026-129506	2026-11-23	26.04	php8.5-soap	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	SOAP XML processing stability
+CVE-2026-129496	2026-11-23	26.04	php8.5-common	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	Timezone-cache memory safety
+CVE-2026-126714	2026-11-23	26.04	php8.5-common	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	File-backed PHP session integrity
+CVE-2026-129291	2026-12-09	26.04	php8.5-common	php8.5	8.5.4-0ubuntu1.8	https://ubuntu.com/security/notices/USN-9185-2	PHP-FPM worker memory safety, corrected in follow-up notice
+CVE-2026-129481	2026-11-23	26.04	php8.5-common	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	Script filename lifetime during session shutdown
+CVE-2026-129474	2026-11-23	26.04	php8.5-common	php8.5	8.5.4-0ubuntu1.6	https://ubuntu.com/security/notices/USN-9185-1	PHP backtrace memory safety
+CVE-2026-50626	2026-12-14	26.04	qemu-system-x86	qemu	pending	https://ubuntu.com/security/CVE-2026-50626	Host-side virtio device memory safety
+CVE-2026-66900	2026-12-15	26.04	qemu-system-x86	qemu	pending	https://ubuntu.com/security/CVE-2026-66900	Host-side virtio networking memory safety
+CVE-2026-113496	2026-10-23	26.04	cockpit-machines	cockpit-machines	pending	https://ubuntu.com/security/CVE-2026-113496	Cockpit virtual network management
+CVE-2026-15251	2026-12-15	26.04	qemu-system-x86	qemu	pending	https://ubuntu.com/security/CVE-2026-15251	Guest-facing QXL display memory safety
+CVE-2026-123071	2026-12-18	26.04	qemu-system-x86	qemu	pending	https://ubuntu.com/security/CVE-2026-123071	Host-side Xen console memory safety
