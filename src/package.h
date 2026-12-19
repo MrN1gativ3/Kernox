@@ -6,6 +6,7 @@
 
 enum { MAX_BATCH = 8, MAX_ACTIVE = 16, MAX_MANIFEST = 512,
        MAX_SIGNATURE = 8192, MAX_OBJECT = 128 * 1024 };
+enum package_lane { PACKAGE_ALERT, PACKAGE_ENFORCEMENT };
 
 struct package {
     uint32_t manifest_size, signature_size, object_size;
@@ -22,6 +23,9 @@ struct detection {
 
 int read_package(const char *directory, struct package *package);
 int open_keyring(const char *path);
-const char *verify_package(int keyring, const struct package *package, struct detection *out);
+const char *verify_package(int keyring, const struct package *package,
+                           enum package_lane lane, struct detection *out);
+int read_verified_package(const char *key_path, const char *directory, enum package_lane lane,
+                          struct package *package, struct detection *detection);
 
 #endif

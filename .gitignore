@@ -27,3 +27,5 @@ manifest.sig
 .env.*
 secrets/
 cache/
+/experiments/
+/release-staging/

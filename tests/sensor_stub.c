@@ -17,6 +17,9 @@ const char *sensor_start(struct sensor **out, const struct package *package,
     (void)package;
     if (!strcmp(detection->id, "attach-failure"))
         return "simulated attachment failure";
+    static int second_starts;
+    if (!strcmp(detection->id, "second") && ++second_starts == 3)
+        return "simulated reattachment failure";
     struct sensor *sensor = calloc(1, sizeof(*sensor));
     if (!sensor)
         return "out of memory";

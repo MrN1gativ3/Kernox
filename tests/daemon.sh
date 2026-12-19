@@ -26,6 +26,50 @@ gpg_cmd --passphrase '' --quick-generate-key 'Kernox Test Trusted' ed25519 sign 
 gpg_cmd --passphrase '' --quick-generate-key 'Kernox Test Unknown' ed25519 sign 1d
 gpg_cmd --export 'Kernox Test Trusted' > "$work/trusted.gpg"
 test -s "$work/trusted.gpg"
+if [ "${3:-}" = signing ]; then
+    guard=$4
+    alert_object=$5
+    gpg_cmd --export 'Kernox Test Unknown' > "$work/other.gpg"
+    enforce_package() {
+        sh tools/prepare-package.sh "$2" "$work/$1" kernox-ktls-policy-v1 ktls-scope 1 "$3"
+    }
+    sign_package() {
+        gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
+            --output "$work/$1/manifest.sig" "$work/$1/manifest"
+    }
+    reject_enforcement() {
+        reason=$1
+        shift
+        if "$guard" --verify-package "$@" > "$work/error" 2>&1; then
+            echo 'Unexpected enforcement verification success' >&2
+            exit 1
+        fi
+        grep -F "$reason" "$work/error"
+    }
+
+    enforce_package unsigned "$object" enforce
+    reject_enforcement 'missing or invalid package member' "$work/trusted.gpg" "$work/unsigned"
+    enforce_package valid "$object" enforce
+    sign_package valid
+    "$guard" --verify-package "$work/trusted.gpg" "$work/valid"
+    reject_enforcement 'signature verification failed' "$work/other.gpg" "$work/valid"
+    if "$kernox" verify-package "$work/trusted.gpg" "$work/valid" > "$work/error" 2>&1; then
+        echo 'Unexpected alert-lane verification success for enforcement package' >&2
+        exit 1
+    fi
+    grep -F 'unsupported mode' "$work/error"
+
+    cp -R "$work/valid" "$work/tampered"
+    printf x >> "$work/tampered/sensor.bpf.o"
+    reject_enforcement 'sensor digest mismatch' "$work/trusted.gpg" "$work/tampered"
+    enforce_package wrong-mode "$object" telemetry
+    sign_package wrong-mode
+    reject_enforcement 'unsupported mode' "$work/trusted.gpg" "$work/wrong-mode"
+    enforce_package wrong-object "$alert_object" enforce
+    sign_package wrong-object
+    reject_enforcement 'unsupported enforcement object ABI' "$work/trusted.gpg" "$work/wrong-object"
+    exit 0
+fi
 digest=$(sha256sum "$object")
 digest=${digest%% *}
 
@@ -121,12 +165,34 @@ import socket
 import struct
 import sys
 
-with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
-    client.connect(sys.argv[1])
-    client.sendall(struct.pack("=II", 2, 0))
-    status, message = struct.unpack("=i16384s", client.recv(16388))
-    assert status == 0 and message.startswith(b"Invalid request\n")
+for operation in (2, 6, 7):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.connect(sys.argv[1])
+        client.sendall(struct.pack("=II", operation, 0))
+        status, message = struct.unpack("=i16384s", client.recv(16388))
+        assert status == 0 and message.startswith(b"Invalid request\n")
 PY
+
+rule() { "$kernox" rule "$work/control" "$@"; }
+rules() { "$kernox" rules "$work/status"; }
+alert_count() { "$kernox" events "$work/status" | grep -c '"classification":"alert"'; }
+rules | grep -Fq 'second  ·  v1  ·  Privilege correlation  ·  Enabled'
+if rule enable unknown > "$work/rule.err" 2>&1; then exit 1; fi
+grep -Fq 'no verified rule with that ID' "$work/rule.err"
+rule disable second | grep -Fxq 'Rule disabled'
+rules | grep -Fq 'second  ·  v1  ·  Privilege correlation  ·  Disabled'
+rules | grep -Fq 'first  ·  v1  ·  Telemetry  ·  Enabled'
+"$kernox" dashboard "$work/status" --snapshot | grep -q '^coverage[[:space:]]0[[:space:]]'
+test "$(alert_count)" -eq 1
+rule enable second | grep -Fxq 'Rule enabled'
+rules | grep -Fq 'second  ·  v1  ·  Privilege correlation  ·  Enabled'
+test "$(alert_count)" -eq 2
+rule disable second
+if rule enable second > "$work/rule.err" 2>&1; then exit 1; fi
+grep -Fq 'simulated reattachment failure' "$work/rule.err"
+rules | grep -Fq 'second  ·  v1  ·  Privilege correlation  ·  Disabled'
+rules | grep -Fq 'first  ·  v1  ·  Telemetry  ·  Enabled'
+test "$(alert_count)" -eq 2
 kill "$daemon"
 wait "$daemon"
 daemon=

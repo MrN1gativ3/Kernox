@@ -12,6 +12,7 @@
 
 #include "report.h"
 #include "daemon.h"
+#include "package.h"
 
 static void print_json_string(const char *value)
 {
@@ -164,14 +165,28 @@ static void usage(FILE *out)
 {
     fputs("Usage:\n"
           "  kernox exposure " KTLS_CVE " [--ubuntu-source RELEASE SOURCE]\n"
+          "  kernox verify-package ALERT_KEYRING PACKAGE_DIR\n"
           "  kernox integrity --sha256 DIGEST PATH\n", out);
     daemon_usage(out);
 }
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+        puts("Kernox v0.1.0");
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         usage(stdout);
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "verify-package")) {
+        struct package package;
+        struct detection detection;
+        if (read_verified_package(argv[2], argv[3], PACKAGE_ALERT, &package, &detection))
+            return 1;
+        printf("Verified alert package %s v%u (%s)\n", detection.id, detection.version,
+               detection.privilege ? "privilege" : "telemetry");
         return 0;
     }
     int daemon_status = daemon_command(argc, argv);

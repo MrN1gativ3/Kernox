@@ -124,28 +124,27 @@ dirty-wrap-v1/
 
 The manifest defines the sensor ABI, detection ID, version, monitoring mode, and SHA-256 digest of the compiled eBPF object.
 
-### Create and Sign a Detection Package
+### Create and sign an alert package
 
-```bash
-mkdir dirty-wrap-v1
-cp build/ktls.bpf.o dirty-wrap-v1/sensor.bpf.o
+Run `make package-alert` on the build machine. It writes a fresh
+`build/packages/dirty-wrap-v1` directory containing the ELF and manifest.
+Use the same compiler and kernel headers to reproduce the build. To opt in to
+credential correlation, set `mode=privilege` in the manifest before signing.
 
-digest=$(sha256sum dirty-wrap-v1/sensor.bpf.o)
+On the signing machine, confirm `MAINTAINER_FINGERPRINT` is the approved alert
+signer's fingerprint. Export only the public key and keep the export local.
 
-printf 'kernox-ktls-v1\nid=CVE-2026-145930\nversion=1\nmode=telemetry\nsha256=%s\n' \
-    "${digest%% *}" > dirty-wrap-v1/manifest
-
-gpg --local-user "$MAINTAINER_FINGERPRINT" \
-    --detach-sign \
-    --output dirty-wrap-v1/manifest.sig \
-    dirty-wrap-v1/manifest
-
-gpg --export "$MAINTAINER_FINGERPRINT" > maintainers.gpg
+```sh
+alert=build/packages/dirty-wrap-v1
+gpg --local-user "$MAINTAINER_FINGERPRINT" --detach-sign \
+    --output "$alert/manifest.sig" "$alert/manifest"
+gpg --export "$MAINTAINER_FINGERPRINT" > /path/to/local/maintainers.gpg
+./build/kernox verify-package /path/to/local/maintainers.gpg "$alert"
 ```
 
-Set `MAINTAINER_FINGERPRINT` to the fingerprint of your signing key before running these commands.
-
-Set `mode=privilege` before signing to enable credential correlation.
+The [scoped enforcement candidate](detections/CVE-2026-145930/enforcement/README.md)
+uses a separate ABI, manifest mode, and enforcement signer trust store. Its
+source is available for review. The daemon and dashboard remain alert-only.
 
 Only reviewed detection packages should be signed. Keep the maintainer's private key on the signing machine.
 
@@ -183,7 +182,44 @@ Detection packages are verified before loading. Failed batch loads are rolled ba
 ./build/kernox-dashboard /run/kernox/dashboard
 ```
 
-The GTK console runs without root privileges and refreshes every two seconds over the daemon's read-only Unix socket. Select an alert to inspect its source and version, triggering PID and TID, effective UID transition, prior kTLS timing, kernel monotonic timestamp, and local wall-clock receipt time. The most recent 16 alerts are retained in memory. Ordinary kTLS events and the detection inventory are available through the CLI below.
+To add **Kernox** to your desktop's application grid, run `make install-desktop`
+as your normal user. It installs the binaries under `~/.local/bin` and the
+launcher and icon under your user data directory. The launcher connects to
+`/run/kernox/dashboard`. Pass a different directory when launching from a
+terminal. In a normal desktop session, launching Kernox again focuses the
+open dashboard.
+
+To update an existing launcher installation, close the running Kernox window,
+then run `make install-desktop` from the workspace and reopen Kernox. This
+replaces both user-level binaries in `~/.local/bin`. If the daemon predates
+the Rules status operation, its administrator must restart it with the new
+binary and reload verified packages. The desktop install does not restart it.
+
+For a top-panel icon on **GNOME Shell 51**, install and enable the optional
+extension as your normal user:
+
+```sh
+make panel
+gnome-extensions install ./build/kernox-panel@local.kernox.shell-extension.zip
+gnome-extensions enable kernox-panel@local.kernox
+```
+
+If GNOME on Wayland has yet to discover the installed extension, sign out
+and back in before enabling it. Click the panel mark to open or focus Kernox.
+The icon is a launcher. Connection and coverage status are shown in the
+dashboard. Disable it with `gnome-extensions disable kernox-panel@local.kernox`.
+
+The GTK console runs without root privileges and refreshes every two seconds over the daemon's read-only Unix socket. Alerts opens in a compact layout. Select an alert to open its scrollable details, then use **Back to alerts** to return to the list. Details include source and version, triggering PID and TID, effective UID transition, prior kTLS timing, kernel monotonic timestamp, and local wall-clock receipt time. The most recent 16 alerts are retained in memory. Ordinary kTLS events and the detection inventory are available through the CLI below.
+
+**Rules** lists the verified bundles retained by the running daemon, including disabled rules. To change a rule, use the daemon owner's authenticated control socket. For a root-owned daemon using the example paths:
+
+```sh
+sudo ./build/kernox rule /run/kernox/control disable CVE-2026-145930
+sudo ./build/kernox rule /run/kernox/control enable CVE-2026-145930
+./build/kernox rules /run/kernox/dashboard
+```
+
+Disabling detaches that rule's probes and discards any undrained records. Previously received alerts stay visible. Re-enabling attaches the verified bytes retained in memory and starts with empty kernel correlation state. A failed reattach leaves the rule disabled. Rules and enabled states belong to the running daemon and are cleared on restart. The GTK app displays the confirmed state and leaves changes to the admin CLI.
 
 **Pause** freezes the displayed snapshot. **Refresh now** requests one snapshot, including while paused. **Resume** returns to automatic refresh. The status line shows the connection, snapshot freshness, and coverage. Blocking is disabled.
 

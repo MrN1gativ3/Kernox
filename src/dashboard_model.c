@@ -3,6 +3,18 @@
 
 #include "dashboard_model.h"
 
+enum dashboard_alert_view dashboard_alert_view(const struct dashboard_snapshot *snapshot,
+                                                gboolean checked, gboolean connected)
+{
+    if (snapshot->alert_count)
+        return DASHBOARD_HISTORY;
+    if (!checked)
+        return DASHBOARD_WAITING;
+    if (!connected)
+        return DASHBOARD_DISCONNECTED;
+    return snapshot->monitored ? DASHBOARD_QUIET : DASHBOARD_NO_COVERAGE;
+}
+
 static gboolean unsigned_field(const char *text, guint64 *value)
 {
     if (!*text || strspn(text, "0123456789") != strlen(text))

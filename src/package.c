@@ -129,7 +129,8 @@ static int good_signature(int keyring, const struct package *package)
     return valid;
 }
 
-const char *verify_package(int keyring, const struct package *package, struct detection *out)
+const char *verify_package(int keyring, const struct package *package,
+                           enum package_lane lane, struct detection *out)
 {
     if (!package->manifest_size || package->manifest_size >= MAX_MANIFEST ||
         !package->object_size || package->object_size > MAX_OBJECT ||
@@ -139,19 +140,22 @@ const char *verify_package(int keyring, const struct package *package, struct de
     if (!good_signature(keyring, package))
         return "signature verification failed";
 
-    char manifest[MAX_MANIFEST], canonical[MAX_MANIFEST], digest[65], mode[16];
+    char manifest[MAX_MANIFEST], canonical[MAX_MANIFEST], digest[65], mode[16], abi[32];
     char version[10];
     memcpy(manifest, package->manifest, package->manifest_size);
     manifest[package->manifest_size] = 0;
-    if (sscanf(manifest, "kernox-ktls-v1\nid=%63[A-Za-z0-9._-]\nversion=%9[0-9]\nmode=%15[a-z]\nsha256=%64[0-9a-f]",
-               out->id, version, mode, digest) != 4)
+    if (sscanf(manifest, "%31[a-z0-9-]\nid=%63[A-Za-z0-9._-]\nversion=%9[0-9]\nmode=%15[a-z]\nsha256=%64[0-9a-f]",
+               abi, out->id, version, mode, digest) != 5)
         return "invalid manifest";
     out->version = (unsigned int)strtoul(version, NULL, 10);
     out->privilege = !strcmp(mode, "privilege");
+    int allowed = lane == PACKAGE_ENFORCEMENT ?
+        !strcmp(abi, "kernox-ktls-policy-v1") && !strcmp(mode, "enforce") && !strcmp(out->id, "ktls-scope") :
+        !strcmp(abi, "kernox-ktls-v1") && (out->privilege || !strcmp(mode, "telemetry"));
     int length = snprintf(canonical, sizeof(canonical),
-                          "kernox-ktls-v1\nid=%s\nversion=%u\nmode=%s\nsha256=%s\n",
-                          out->id, out->version, mode, digest);
-    if (!out->version || (!out->privilege && strcmp(mode, "telemetry")) ||
+                          "%s\nid=%s\nversion=%u\nmode=%s\nsha256=%s\n",
+                          abi, out->id, out->version, mode, digest);
+    if (!out->version || !allowed ||
         strlen(digest) != 64 || length != (int)package->manifest_size ||
         memcmp(canonical, manifest, package->manifest_size))
         return "unsupported mode or noncanonical manifest";
@@ -165,4 +169,20 @@ const char *verify_package(int keyring, const struct package *package, struct de
     for (size_t i = 0; i < size; ++i)
         snprintf(actual + 2 * i, 3, "%02x", (unsigned int)hash[i]);
     return strcmp(actual, digest) ? "sensor digest mismatch" : NULL;
+}
+
+int read_verified_package(const char *key_path, const char *directory, enum package_lane lane,
+                          struct package *package, struct detection *detection)
+{
+    int keyring = open_keyring(key_path);
+    if (keyring < 0) {
+        fputs("Cannot snapshot trusted public keyring\n", stderr);
+        return 1;
+    }
+    const char *error = read_package(directory, package) ? "missing or invalid package member" :
+        verify_package(keyring, package, lane, detection);
+    close(keyring);
+    if (error)
+        fprintf(stderr, "Package rejected: %s\n", error);
+    return error != NULL;
 }

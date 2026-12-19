@@ -1,0 +1,6 @@
+{
+  "uuid": "kernox-panel@local.kernox",
+  "name": "Kernox Panel",
+  "description": "Open the Kernox alert console from the GNOME panel.",
+  "shell-version": ["51"]
+}

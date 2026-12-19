@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kernox
+Comment=Review local Kernox alerts
+Exec="@DASHBOARD@"
+Icon=local.kernox.Dashboard
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=true

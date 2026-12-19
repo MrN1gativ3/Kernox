@@ -2,6 +2,7 @@
 set -eu
 
 kernox=$1
+test "$("$kernox" --version)" = 'Kernox v0.1.0'
 cve=CVE-2026-145930
 
 expect_usage_error() {

@@ -18,6 +18,7 @@
 #include "sensor.h"
 
 enum { REQUEST_DASHBOARD = 1, REQUEST_LOAD, REQUEST_EVENTS, REQUEST_SNAPSHOT,
+       REQUEST_RULES, REQUEST_ENABLE, REQUEST_DISABLE,
        MAX_ALERTS = 16, MAX_EVENTS = 32 };
 struct request { uint32_t operation, count; };
 struct response { int ok; char text[16384]; };
@@ -42,6 +43,7 @@ struct daemon_state {
     int keyring;
     size_t count;
     struct active active[MAX_ACTIVE];
+    struct package packages[MAX_ACTIVE];
     struct recorded_event alerts[MAX_ALERTS];
     size_t next_alert;
     size_t alert_count;
@@ -104,9 +106,14 @@ static int remember_event(void *context, void *data, size_t size)
 
 static void dashboard(FILE *out)
 {
-    fprintf(out, "Kernox dashboard\n\nActive sensors (%zu)\n", state.count);
+    size_t enabled = 0;
+    for (size_t i = 0; i < state.count; ++i)
+        enabled += state.active[i].sensor != NULL;
+    fprintf(out, "Kernox dashboard\n\nActive sensors (%zu)\n", enabled);
     for (size_t i = 0; i < state.count; ++i) {
         struct active *active = &state.active[i];
+        if (!active->sensor)
+            continue;
         fprintf(out, "  %s v%u | %s | %" PRIu64 " events\n", active->detection.id,
                 active->detection.version, active->detection.privilege ? "privilege" : "telemetry",
                 active->total);
@@ -129,11 +136,13 @@ static void dashboard(FILE *out)
     }
     fputs("\nCoverage gaps\n", out);
     if (state.last_gap[0])
-        fprintf(out, "  Last load failure: %s\n", state.last_gap);
-    if (!state.count)
+        fprintf(out, "  Last sensor operation failure: %s\n", state.last_gap);
+    if (!enabled)
         fputs("  No active sensors\n", out);
     for (size_t i = 0; i < state.count; ++i) {
         struct active *active = &state.active[i];
+        if (!active->sensor)
+            continue;
         uint64_t counts[2];
         if (active->read_failed)
             fprintf(out, "  %s: event read failed\n", active->detection.id);
@@ -157,6 +166,8 @@ static void snapshot(FILE *out)
     int alert_coverage = 0;
     for (size_t i = 0; i < state.count; ++i) {
         struct active *active = &state.active[i];
+        if (!active->sensor)
+            continue;
         uint64_t counts[2];
         alert_coverage |= active->detection.privilege && !active->read_failed;
         read_failures += active->read_failed != 0;
@@ -197,13 +208,11 @@ static const char *load_batch(int fd, size_t count)
     if (!count || count > MAX_BATCH || count > MAX_ACTIVE - state.count)
         return "batch or active sensor limit exceeded";
 
-    struct package *packages = calloc(count, sizeof(*packages));
-    if (!packages)
-        return "cannot allocate batch";
-
     const char *failure = NULL;
     size_t attached = 0;
     size_t base = state.count;
+    /* Slots remain private until the whole batch has verified and attached. */
+    struct package *packages = &state.packages[base];
     for (size_t i = 0; i < count; ++i) {
         if (!exact_packet(fd, &packages[i], sizeof(packages[i]))) {
             failure = "incomplete package";
@@ -213,12 +222,12 @@ static const char *load_batch(int fd, size_t count)
 
     for (size_t i = 0; i < count; ++i) {
         struct detection *detection = &state.active[base + i].detection;
-        failure = verify_package(state.keyring, &packages[i], detection);
+        failure = verify_package(state.keyring, &packages[i], PACKAGE_ALERT, detection);
         if (failure)
             goto rollback;
         for (size_t prior = 0; prior < base + i; ++prior) {
             if (!strcmp(state.active[prior].detection.id, detection->id)) {
-                failure = "duplicate detection ID (existing versions stay active)";
+                failure = "duplicate detection ID (existing version is retained)";
                 goto rollback;
             }
         }
@@ -232,15 +241,53 @@ static const char *load_batch(int fd, size_t count)
             goto rollback;
     }
     state.count += count;
-    free(packages);
     return NULL;
 
 rollback:
     while (attached)
         sensor_stop(state.active[base + --attached].sensor);
     memset(&state.active[base], 0, count * sizeof(state.active[0]));
-    free(packages);
+    memset(packages, 0, count * sizeof(*packages));
     return failure;
+}
+
+static void list_rules(FILE *out)
+{
+    if (!state.count)
+        fputs("No verified rules loaded.\n", out);
+    for (size_t i = 0; i < state.count; ++i) {
+        const struct active *active = &state.active[i];
+        fprintf(out, "%s  ·  v%u  ·  %s  ·  %s\n", active->detection.id, active->detection.version,
+                active->detection.privilege ? "Privilege correlation" : "Telemetry",
+                active->sensor ? "Enabled" : "Disabled");
+    }
+}
+
+static const char *change_rule(int fd, int enable)
+{
+    char id[64];
+    if (!exact_packet(fd, id, sizeof(id)) || !memchr(id, 0, sizeof(id)) || !id[0])
+        return "invalid detection ID";
+    for (size_t i = 0; i < state.count; ++i) {
+        struct active *active = &state.active[i];
+        if (strcmp(active->detection.id, id))
+            continue;
+        if (enable && !active->sensor) {
+            const char *error = sensor_start(&active->sensor, &state.packages[i],
+                                             &active->detection, remember_event, active);
+            if (error) {
+                snprintf(state.last_gap, sizeof(state.last_gap), "%s", error);
+                return error;
+            }
+            active->read_failed = 0;
+            active->last_setup = (struct ktls_event){0};
+        } else if (!enable && active->sensor) {
+            sensor_stop(active->sensor);
+            active->sensor = NULL;
+        }
+        return NULL;
+    }
+    return "no verified rule with that ID";
 }
 
 static int prepare_peer(int fd, int uid_policy, struct timeval timeout)
@@ -263,7 +310,7 @@ static void handle_client(int fd, int read_only)
         return;
     struct response response = {};
     if ((request.operation == REQUEST_DASHBOARD || request.operation == REQUEST_EVENTS ||
-         request.operation == REQUEST_SNAPSHOT) &&
+         request.operation == REQUEST_SNAPSHOT || request.operation == REQUEST_RULES) &&
         !request.count) {
         FILE *out = fmemopen(response.text, sizeof(response.text), "w");
         if (!out)
@@ -272,6 +319,8 @@ static void handle_client(int fd, int read_only)
             dashboard(out);
         } else if (request.operation == REQUEST_SNAPSHOT) {
             snapshot(out);
+        } else if (request.operation == REQUEST_RULES) {
+            list_rules(out);
         } else {
             for (size_t i = 0; i < state.event_count; ++i) {
                 size_t index = (state.next_event + MAX_EVENTS - state.event_count + i) % MAX_EVENTS;
@@ -287,6 +336,16 @@ static void handle_client(int fd, int read_only)
         } else {
             response.ok = 1;
             snprintf(response.text, sizeof(response.text), "Loaded %u detection(s)\n", request.count);
+        }
+    } else if (!read_only && !request.count &&
+               (request.operation == REQUEST_ENABLE || request.operation == REQUEST_DISABLE)) {
+        const char *error = change_rule(fd, request.operation == REQUEST_ENABLE);
+        if (error) {
+            snprintf(response.text, sizeof(response.text), "Rule unchanged: %s\n", error);
+        } else {
+            response.ok = 1;
+            snprintf(response.text, sizeof(response.text), "Rule %s\n",
+                     request.operation == REQUEST_ENABLE ? "enabled" : "disabled");
         }
     } else {
         snprintf(response.text, sizeof(response.text), "Invalid request\n");
@@ -379,7 +438,7 @@ static int run_daemon(const char *directory, const char *key_path, const char *d
     while (!stopping) {
         for (size_t i = 0; i < state.count; ++i) {
             struct active *active = &state.active[i];
-            if (sensor_drain(active->sensor) < 0)
+            if (active->sensor && sensor_drain(active->sensor) < 0)
                 active->read_failed = 1;
         }
         int ready = poll(listeners, 2, 50);
@@ -438,7 +497,8 @@ static int request_daemon(const char *directory, uint32_t operation, uint32_t co
     }
 
     fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    int read_only = operation != REQUEST_LOAD;
+    int changing_rule = operation == REQUEST_ENABLE || operation == REQUEST_DISABLE;
+    int read_only = operation != REQUEST_LOAD && !changing_rule;
     if (!socket_address(&address, directory, read_only ? "status.sock" : "control.sock") || fd < 0 ||
         connect(fd, (struct sockaddr *)&address, sizeof(address)) ||
         !prepare_peer(fd, read_only ? 2 : 1, (struct timeval){ .tv_sec = read_only ? 3 : 60 })) {
@@ -449,6 +509,12 @@ static int request_daemon(const char *directory, uint32_t operation, uint32_t co
     struct request request = { .operation = operation, .count = count };
     if (!send_packet(fd, &request, sizeof(request)))
         goto transport_failed;
+    if (changing_rule) {
+        char id[64] = {};
+        if (snprintf(id, sizeof(id), "%s", paths[0]) >= (int)sizeof(id) ||
+            !send_packet(fd, id, sizeof(id)))
+            goto transport_failed;
+    }
     for (uint32_t i = 0; i < count; ++i) {
         if (!send_packet(fd, &packages[i], sizeof(packages[i])))
             break;
@@ -476,7 +542,9 @@ void daemon_usage(FILE *out)
     fputs("  kernox daemon STATE_DIR TRUSTED_KEYRING DASHBOARD_DIR\n"
           "  kernox load STATE_DIR PACKAGE_DIR [PACKAGE_DIR ...]\n"
           "  kernox dashboard DASHBOARD_DIR [--snapshot]\n"
-          "  kernox events DASHBOARD_DIR\n", out);
+          "  kernox events DASHBOARD_DIR\n"
+          "  kernox rules DASHBOARD_DIR\n"
+          "  kernox rule CONTROL_DIR enable|disable ID\n", out);
 }
 
 int daemon_command(int argc, char **argv)
@@ -493,5 +561,13 @@ int daemon_command(int argc, char **argv)
         return request_daemon(argv[2], REQUEST_SNAPSHOT, 0, NULL);
     if (!strcmp(argv[1], "events") && argc == 3)
         return request_daemon(argv[2], REQUEST_EVENTS, 0, NULL);
+    if (!strcmp(argv[1], "rules") && argc == 3)
+        return request_daemon(argv[2], REQUEST_RULES, 0, NULL);
+    if (!strcmp(argv[1], "rule") && argc == 5) {
+        if (!strcmp(argv[3], "enable"))
+            return request_daemon(argv[2], REQUEST_ENABLE, 0, argv + 4);
+        if (!strcmp(argv[3], "disable"))
+            return request_daemon(argv[2], REQUEST_DISABLE, 0, argv + 4);
+    }
     return -1;
 }

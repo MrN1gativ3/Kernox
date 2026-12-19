@@ -20,4 +20,12 @@ struct dashboard_snapshot {
 
 gboolean dashboard_parse_snapshot(const char *text, struct dashboard_snapshot *snapshot);
 
+enum dashboard_alert_view {
+    DASHBOARD_WAITING, DASHBOARD_DISCONNECTED, DASHBOARD_NO_COVERAGE,
+    DASHBOARD_QUIET, DASHBOARD_HISTORY,
+};
+
+enum dashboard_alert_view dashboard_alert_view(const struct dashboard_snapshot *snapshot,
+                                                gboolean checked, gboolean connected);
+
 #endif

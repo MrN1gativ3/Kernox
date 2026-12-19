@@ -7,11 +7,17 @@ int main(void)
     g_assert_true(dashboard_parse_snapshot(header, &snapshot));
     g_assert_cmpuint(snapshot.alert_count, ==, 0);
     g_assert_true(snapshot.monitored);
+    g_assert_cmpint(dashboard_alert_view(&snapshot, FALSE, FALSE), ==, DASHBOARD_WAITING);
+    g_assert_cmpint(dashboard_alert_view(&snapshot, TRUE, FALSE), ==, DASHBOARD_DISCONNECTED);
+    g_assert_cmpint(dashboard_alert_view(&snapshot, TRUE, TRUE), ==, DASHBOARD_QUIET);
+    snapshot.monitored = FALSE;
+    g_assert_cmpint(dashboard_alert_view(&snapshot, TRUE, TRUE), ==, DASHBOARD_NO_COVERAGE);
 
     g_autofree char *alert = g_strconcat(header,
         "alert\t1\tCVE-2026-145930\t2\t900\t1797590000000\t72\t73\t1000\t0\t500\n", NULL);
     g_assert_true(dashboard_parse_snapshot(alert, &snapshot));
     g_assert_cmpuint(snapshot.alert_count, ==, 1);
+    g_assert_cmpint(dashboard_alert_view(&snapshot, TRUE, FALSE), ==, DASHBOARD_HISTORY);
     g_assert_cmpstr(snapshot.alerts[0].id, ==, "CVE-2026-145930");
     g_assert_cmpuint(snapshot.alerts[0].version, ==, 2);
     g_assert_cmpuint(snapshot.alerts[0].old_euid, ==, 1000);
