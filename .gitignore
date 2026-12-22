@@ -16,6 +16,7 @@ build/
 /poc.py
 /poc/
 /pocs/
+/proof_of_concept/
 *.bpf.o
 manifest.sig
 *.sig
@@ -29,3 +30,6 @@ secrets/
 cache/
 /experiments/
 /release-staging/
+/bundle-output/
+/bundle-archive/
+/output/pdf/

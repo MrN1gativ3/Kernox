@@ -30,8 +30,13 @@ test -s "$work/trusted.gpg"
 if [ "${3:-}" = signing ]; then
     guard=$4
     alert_object=$5
+    deny_object=$6
+    afalg_object=$7
+    mkdir "$work/esp" "$work/rxrpc"
+    cp detections/CVE-2026-43284/esp.policy "$work/esp/manifest"
+    cp detections/CVE-2026-43500/rxrpc.policy "$work/rxrpc/manifest"
     enforce_package() {
-        sh tools/prepare-package.sh "$2" "$work/$1" kernox-ktls-policy-v1 ktls-scope 1 "$3"
+        sh tools/prepare-package.sh "$2" "$work/$1" "${4:-kernox-ktls-policy-v1}" "${5:-ktls-scope}" 1 "$3"
     }
     sign_package() {
         gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
@@ -46,6 +51,25 @@ if [ "${3:-}" = signing ]; then
         fi
         grep -F "$reason" "$work/error"
     }
+
+    module_policy() {
+        python3 -B tools/kernox-module-policy "$@"
+    }
+    if module_policy --keyring "$work/trusted.gpg" "$work/esp" > "$work/error" 2>&1; then exit 1; fi
+    sign_package esp
+    sign_package rxrpc
+    test "$(module_policy --keyring "$work/trusted.gpg" "$work/esp")" = module_blacklist=esp4,esp6
+    test "$(module_policy --keyring "$work/trusted.gpg" "$work/rxrpc")" = module_blacklist=rxrpc
+    test "$(module_policy --keyring "$work/trusted.gpg" "$work/esp" "$work/rxrpc")" = module_blacklist=esp4,esp6,rxrpc
+    if module_policy --keyring "$work/other.gpg" "$work/esp" > "$work/error" 2>&1; then exit 1; fi
+    grep -F 'signature verification failed' "$work/error"
+    printf x >> "$work/esp/manifest"
+    if module_policy --keyring "$work/trusted.gpg" "$work/esp" > "$work/error" 2>&1; then exit 1; fi
+    grep -F 'signature verification failed' "$work/error"
+    mv "$work/esp/manifest.sig" "$work/esp/old.sig"
+    sign_package esp
+    if module_policy --keyring "$work/trusted.gpg" "$work/esp" > "$work/error" 2>&1; then exit 1; fi
+    grep -F 'unrecognized boot policy' "$work/error"
 
     enforce_package unsigned "$object" enforce
     reject_enforcement 'missing or invalid package member' "$work/trusted.gpg" "$work/unsigned"
@@ -68,22 +92,68 @@ if [ "${3:-}" = signing ]; then
     enforce_package wrong-object "$alert_object" enforce
     sign_package wrong-object
     reject_enforcement 'unsupported enforcement object ABI' "$work/trusted.gpg" "$work/wrong-object"
+
+    enforce_package deny-unsigned "$deny_object" enforce kernox-ktls-deny-v1 ktls-deny
+    reject_enforcement 'missing or invalid package member' "$work/trusted.gpg" "$work/deny-unsigned"
+    sign_package deny-unsigned
+    "$guard" --verify-package "$work/trusted.gpg" "$work/deny-unsigned"
+    reject_enforcement 'signature verification failed' "$work/other.gpg" "$work/deny-unsigned"
+    if "$kernox" verify-package "$work/trusted.gpg" "$work/deny-unsigned" > "$work/error" 2>&1; then exit 1; fi
+    grep -F 'unsupported mode' "$work/error"
+    cp -R "$work/deny-unsigned" "$work/deny-tampered"
+    printf x >> "$work/deny-tampered/sensor.bpf.o"
+    reject_enforcement 'sensor digest mismatch' "$work/trusted.gpg" "$work/deny-tampered"
+    enforce_package deny-wrong-mode "$deny_object" telemetry kernox-ktls-deny-v1 ktls-deny
+    sign_package deny-wrong-mode
+    reject_enforcement 'unsupported mode' "$work/trusted.gpg" "$work/deny-wrong-mode"
+    enforce_package deny-wrong-object "$object" enforce kernox-ktls-deny-v1 ktls-deny
+    sign_package deny-wrong-object
+    reject_enforcement 'unsupported enforcement object ABI' "$work/trusted.gpg" "$work/deny-wrong-object"
+    enforce_package afalg "$afalg_object" enforce kernox-afalg-deny-v1 afalg-deny
+    reject_enforcement 'missing or invalid package member' "$work/trusted.gpg" "$work/afalg"
+    sign_package afalg
+    "$guard" --verify-package "$work/trusted.gpg" "$work/afalg"
+    reject_enforcement 'signature verification failed' "$work/other.gpg" "$work/afalg"
+    if "$kernox" verify-package "$work/trusted.gpg" "$work/afalg" > "$work/error" 2>&1; then exit 1; fi
+    grep -F 'unsupported mode' "$work/error"
+    enforce_package afalg-wrong-object "$deny_object" enforce kernox-afalg-deny-v1 afalg-deny
+    sign_package afalg-wrong-object
+    reject_enforcement 'unsupported enforcement object ABI' "$work/trusted.gpg" "$work/afalg-wrong-object"
+    cp -R "$work/afalg" "$work/afalg-tampered"
+    printf x >> "$work/afalg-tampered/sensor.bpf.o"
+    reject_enforcement 'sensor digest mismatch' "$work/trusted.gpg" "$work/afalg-tampered"
+    if [ -x build/kernox-dashboard ]; then
+        mkdir "$work/install"
+        staged_install() {
+            DESTDIR="$work/install" sh install.sh --prevention-bundle "$work/$1" "${2:-$work/trusted.gpg}"
+        }
+        for invalid in unsigned valid deny-tampered afalg; do
+            if staged_install "$invalid" > "$work/error" 2>&1; then exit 1; fi
+        done
+        test ! -e "$work/install/etc/systemd/system/kernox-ktls-prevention.service"
+        test ! -e "$work/install/etc/kernox/enforcement.gpg"
+        staged_install deny-unsigned
+        cmp "$work/trusted.gpg" "$work/install/etc/kernox/enforcement.gpg"
+        cmp "$work/deny-unsigned/sensor.bpf.o" "$work/install/etc/kernox/ktls-prevention/sensor.bpf.o"
+        test -f "$work/install/etc/systemd/system/kernox-ktls-prevention.service"
+        sed -i 's/^version=1$/version=2/' "$work/deny-unsigned/manifest"
+        gpg_cmd --local-user 'Kernox Test Trusted' --detach-sign --yes --output \
+            "$work/deny-unsigned/manifest.sig" "$work/deny-unsigned/manifest"
+        DESTDIR="$work/install" sh install.sh --prevention-bundle "$work/deny-unsigned"
+        cmp "$work/deny-unsigned/manifest.sig" "$work/install/etc/kernox/ktls-prevention/manifest.sig"
+        if staged_install deny-tampered > "$work/error" 2>&1; then exit 1; fi
+        cmp "$work/deny-unsigned/sensor.bpf.o" "$work/install/etc/kernox/ktls-prevention/sensor.bpf.o"
+    fi
     exit 0
 fi
 if [ "${3:-}" = cves ]; then
-    set --
-    # Verify the actual candidate object bytes with disposable test trust.
-    for candidate in CVE-2026-99513 CVE-2026-99362 CVE-2026-143152; do
-        directory="$work/candidate-$candidate"
-        sh tools/prepare-package.sh "build/fault-rules/$candidate/sensor.bpf.o" "$directory" \
-            kernox-alert-v1 "candidate-$candidate" 1 alert \
-            "A synthetic diagnostic matched the candidate evidence." \
-            'Potential kernel fault consistent with the advisory; confirm before attributing it.'
-        gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
-            --output "$directory/manifest.sig" "$directory/manifest"
-        "$kernox" verify-package "$work/trusted.gpg" "$directory" --identity | grep -Fq "candidate-$candidate"
-        set -- "$@" "$directory"
-    done
+    rule="$work/dirty-wrap"
+    sh tools/prepare-package.sh "$object" "$rule" kernox-ktls-v1 CVE-2026-145930 3 privilege \
+        'Observe a change to effective UID 0 after a recent kTLS configuration attempt in the same process.' \
+        'Potential privilege escalation. Authorized transitions can also match.'
+    gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
+        --output "$rule/manifest.sig" "$rule/manifest"
+    "$kernox" verify-package "$work/trusted.gpg" "$rule" --identity | grep -Fq CVE-2026-145930
 
     mkdir -m 0700 "$work/history"
     "$kernox" daemon "$work/control" "$work/trusted.gpg" "$work/status" "$work/history" > "$work/cve-daemon.log" 2>&1 &
@@ -92,34 +162,60 @@ if [ "${3:-}" = cves ]; then
         if "$kernox" inventory "$work/status" >/dev/null 2>&1; then break; fi
         sleep 0.1
     done
-    "$kernox" load "$work/control" "$@"
-    cp -R "$1" "$work/changed-description"
+    "$kernox" load "$work/control" "$rule"
+    cp -R "$rule" "$work/changed-description"
     sed -i 's/^description=.*/description=Modified rule wording/' "$work/changed-description/manifest"
     if "$kernox" verify-package "$work/trusted.gpg" "$work/changed-description" > "$work/error" 2>&1; then
         exit 1
     fi
     grep -Fq 'signature verification failed' "$work/error"
+    "$kernox" rules "$work/status" > "$work/cve.rules"
+    grep -Fq 'Watches: Observe a change to effective UID 0 after a recent kTLS configuration attempt in the same process.' "$work/cve.rules"
+    grep -Fq 'May indicate: Potential privilege escalation.' "$work/cve.rules"
+    grep -Fq 'Events observed: 2' "$work/cve.rules"
+    test "$(grep -Fc 'Alerts retained: 1' "$work/cve.rules")" -eq 1
     "$kernox" events "$work/status" > "$work/cve.events"
     "$kernox" dashboard "$work/status" --snapshot > "$work/cve.snapshot"
     python3 -B tests/cve_alerts.py "$work/cve.events" "$work/cve.snapshot"
-    if [ "${SHOW_CVE_DASHBOARD:-}" = 1 ]; then
-        ./build/kernox-dashboard --synthetic "$work/status"
-    else
-        test "$(stat -c %a "$work/history/alerts.v1")" = 600
-        kill "$daemon"
-        wait "$daemon"
-        "$kernox" daemon "$work/control" "$work/trusted.gpg" "$work/status" "$work/history" > "$work/history-restart.log" 2>&1 &
-        daemon=$!
-        for try in 1 2 3 4 5; do
-            if "$kernox" dashboard "$work/status" --snapshot > "$work/restarted.snapshot" 2>/dev/null; then break; fi
-            sleep 0.1
-        done
-        grep '^signed-alert[[:space:]]' "$work/cve.snapshot" > "$work/before"
-        grep '^signed-alert[[:space:]]' "$work/restarted.snapshot" > "$work/after"
-        cmp "$work/before" "$work/after"
-        test -z "$("$kernox" inventory "$work/status")"
-        echo 'PASS: all three alerts survived a daemon restart before any rules were reloaded.'
-    fi
+    test "$(stat -c %a "$work/history/alerts.v2")" = 600
+    kill "$daemon"
+    wait "$daemon"
+    "$kernox" daemon "$work/control" "$work/trusted.gpg" "$work/status" "$work/history" > "$work/history-restart.log" 2>&1 &
+    daemon=$!
+    for try in 1 2 3 4 5; do
+        if "$kernox" dashboard "$work/status" --snapshot > "$work/restarted.snapshot" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    grep '^alert[[:space:]]' "$work/cve.snapshot" > "$work/before"
+    grep '^alert[[:space:]]' "$work/restarted.snapshot" > "$work/after"
+    cmp "$work/before" "$work/after"
+    test -z "$("$kernox" inventory "$work/status")"
+    echo 'PASS: alerts and captured process context survived a daemon restart.'
+    kill "$daemon"
+    wait "$daemon"
+    daemon=
+    python3 - "$work/history" <<'PYTHON'
+from pathlib import Path
+import sys
+
+history = Path(sys.argv[1])
+snapshot = history / "alerts.v2"
+data = snapshot.read_bytes()
+assert data.startswith(b"KXALRT2\0")
+# The v1 format is the same fixed records without the 16 process trailers.
+(history / "alerts.v1").write_bytes(b"KXALRT1\0" + data[8:-(16 * 48)])
+snapshot.unlink()
+PYTHON
+    "$kernox" daemon "$work/control" "$work/trusted.gpg" "$work/status" "$work/history" > "$work/history-legacy.log" 2>&1 &
+    daemon=$!
+    for try in 1 2 3 4 5; do
+        if "$kernox" dashboard "$work/status" --snapshot > "$work/legacy.snapshot" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    cut -f 1-13 "$work/before" > "$work/expected-legacy"
+    grep '^alert[[:space:]]' "$work/legacy.snapshot" > "$work/legacy"
+    cmp "$work/expected-legacy" "$work/legacy"
+    echo 'PASS: existing v1 history restored without invented process context.'
     exit 0
 fi
 digest=$(sha256sum "$object")
@@ -181,10 +277,12 @@ reject 'signature verification failed' "$work/next" "$work/unknown"
 reject 'signature verification failed' "$work/bad-manifest"
 reject 'sensor digest mismatch' "$work/bad-bytes"
 reject 'duplicate detection ID' "$work/duplicate"
-reject 'simulated attachment failure' "$work/next" "$work/fail"
+reject 'attach-failure v1: simulated attachment failure' "$work/next" "$work/fail"
+"$kernox" rules "$work/status" | grep -Fq 'Last rule operation failure: attach-failure v1: simulated attachment failure'
+"$kernox" dashboard "$work/status" --snapshot | grep -Fq 'attach-failure v1: simulated attachment failure'
 "$kernox" dashboard "$work/status" > "$work/snapshot"
 grep -Fq 'Active sensors (1)' "$work/snapshot"
-grep -Fq 'first v1' "$work/snapshot"
+grep -Fq 'first | telemetry |' "$work/snapshot"
 grep -Fq 'simulated attachment failure' "$work/snapshot"
 load "$work/next" "$work/second"
 "$kernox" dashboard "$work/status" > "$work/snapshot"
@@ -230,22 +328,26 @@ PY
 rule() { "$kernox" rule "$work/control" "$@"; }
 rules() { "$kernox" rules "$work/status"; }
 alert_count() { "$kernox" events "$work/status" | grep -c '"classification":"alert"'; }
-rules | grep -Fq 'second  ·  v1  ·  Privilege correlation  ·  Enabled'
+rules | grep -Fq 'second  ·  Privilege correlation  ·  Enabled'
 if rule enable unknown > "$work/rule.err" 2>&1; then exit 1; fi
 grep -Fq 'no verified rule with that ID' "$work/rule.err"
 rule disable second | grep -Fxq 'Rule disabled'
-rules | grep -Fq 'second  ·  v1  ·  Privilege correlation  ·  Disabled'
-rules | grep -Fq 'first  ·  v1  ·  Telemetry  ·  Enabled'
+rules | grep -Fq 'second  ·  Privilege correlation  ·  Disabled'
+rules | grep -Fq 'first  ·  Telemetry  ·  Enabled'
+rules | grep -Fq 'Watches: Records attempts to configure kernel TLS transmit or receive.'
+rules | grep -Fq 'Output: Telemetry only'
+rules | grep -Fq 'Alerts retained: 0'
 "$kernox" dashboard "$work/status" --snapshot | grep -q '^coverage[[:space:]]0[[:space:]]'
 test "$(alert_count)" -eq 1
 rule enable second | grep -Fxq 'Rule enabled'
-rules | grep -Fq 'second  ·  v1  ·  Privilege correlation  ·  Enabled'
+rules | grep -Fq 'second  ·  Privilege correlation  ·  Enabled'
 test "$(alert_count)" -eq 2
 rule disable second
 if rule enable second > "$work/rule.err" 2>&1; then exit 1; fi
-grep -Fq 'simulated reattachment failure' "$work/rule.err"
-rules | grep -Fq 'second  ·  v1  ·  Privilege correlation  ·  Disabled'
-rules | grep -Fq 'first  ·  v1  ·  Telemetry  ·  Enabled'
+grep -Fq 'second v1: simulated reattachment failure' "$work/rule.err"
+rules | grep -Fq 'Last rule operation failure: second v1: simulated reattachment failure'
+rules | grep -Fq 'second  ·  Privilege correlation  ·  Disabled'
+rules | grep -Fq 'first  ·  Telemetry  ·  Enabled'
 test "$(alert_count)" -eq 2
 package sync-good sync-good 1 telemetry 'Kernox Test Trusted'
 package sync-next sync-next 1 telemetry 'Kernox Test Trusted'
@@ -255,7 +357,22 @@ sync_rules() {
         --state "$work/sync-state" --control "$work/control" --dashboard "$work/status" "$@"
 }
 cp -R "$work/sync-good" "$work/sync-input/"
-sync_rules "$work/sync-input" | grep -Fq 'Loaded 1 detection(s)'
+sync_rules --check --state "$work/absent-state" --dashboard "$work/absent-dashboard" \
+    "$work/sync-good" | grep -Fxq 'Verified sync-good v1 (telemetry)'
+test ! -e "$work/absent-state"
+test ! -e "$work/sync-state/bundles"
+if "$kernox" inventory "$work/status" | grep -q '^sync-good[[:space:]]'; then exit 1; fi
+if sync_rules --check "$work/bad-bytes" > "$work/sync.err" 2>&1; then exit 1; fi
+grep -Fq 'sensor digest mismatch' "$work/sync.err"
+if sync_rules --check "$work/unknown" > "$work/sync.err" 2>&1; then exit 1; fi
+grep -Fq 'signature verification failed' "$work/sync.err"
+mkdir "$work/empty-bundles"
+if sync_rules "$work/empty-bundles" > "$work/sync.err" 2>&1; then exit 1; fi
+grep -Fq 'no signed bundles in source directory' "$work/sync.err"
+if sync_rules "$work/bad-bytes" > "$work/sync.err" 2>&1; then exit 1; fi
+grep -Fq 'sensor digest mismatch' "$work/sync.err"
+sync_rules "$work/sync-good" | grep -Fq 'Loaded 1 detection(s)'
+sync_rules "$work/sync-good" | grep -Fq 'No signed rules needed loading.'
 sync_rules "$work/sync-input" | grep -Fq 'No signed rules needed loading.'
 cp -R "$work/sync-next" "$work/fail" "$work/sync-input/"
 if sync_rules "$work/sync-input" > "$work/sync.err" 2>&1; then exit 1; fi
@@ -270,7 +387,7 @@ cp -R "$work/duplicate" "$work/sync-version/"
 if sync_rules "$work/sync-version" > "$work/sync.err" 2>&1; then exit 1; fi
 grep -Fq 'running rule conflicts' "$work/sync.err"
 rule disable sync-good
-rules | grep -Fq 'sync-good  ·  v1  ·  Telemetry  ·  Disabled'
+rules | grep -Fq 'sync-good  ·  Telemetry  ·  Disabled'
 kill "$daemon"
 wait "$daemon"
 daemon=
@@ -280,7 +397,7 @@ test ! -e "$work/status/status.sock"
 "$kernox" daemon "$work/control" "$work/trusted.gpg" "$work/status" > "$work/restart.log" 2>&1 &
 daemon=$!
 sync_rules --startup | grep -Fq 'Loaded 1 detection(s)'
-rules | grep -Fq 'sync-good  ·  v1  ·  Telemetry  ·  Enabled'
+rules | grep -Fq 'sync-good  ·  Telemetry  ·  Enabled'
 if rules | grep -Fq sync-next; then exit 1; fi
 
 if [ -x build/kernox-dashboard ]; then
@@ -289,6 +406,7 @@ if [ -x build/kernox-dashboard ]; then
     grep -Fq 'requires a local bundle directory and a system installation' "$work/install.err"
     DESTDIR="$work/install" sh install.sh </dev/null
     test -x "$work/install/usr/local/bin/kernox"
+    test ! -e "$work/install/etc/systemd/system/kernox-ktls-prevention.service"
     test ! -e "$work/install/etc/kernox/maintainers.gpg"
     mkdir -p "$work/unsafe/etc" "$work/config-target"
     ln -s "$work/config-target" "$work/unsafe/etc/kernox"
@@ -305,40 +423,40 @@ if [ -x build/kernox-dashboard ]; then
     grep -Fq 'Existing trust differs' "$work/install.err"
     DESTDIR="$work/install" sh uninstall.sh
     test ! -e "$work/install/usr/local/bin/kernox"
+    test ! -e "$work/install/usr/local/bin/kernox-ktls-guard"
+    test ! -e "$work/install/etc/systemd/system/kernox-ktls-prevention.service"
     test ! -e "$work/install/usr/share/gnome-shell/extensions/kernox-panel@local.kernox"
     test -s "$work/install/etc/kernox/maintainers.gpg"
 fi
 
-# Signed behavior is a separate sensor ABI and never claims a CVE.
-sh tools/prepare-package.sh build/web_shell.bpf.o "$work/web" kernox-web-shell-v1 web-shell 1 behavior
+# A signed retired package cannot load directly or through synchronization.
+sh tools/prepare-package.sh build/alert-fixture.bpf.o "$work/web" kernox-web-shell-v1 web-shell 1 behavior
 gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
     --output "$work/web/manifest.sig" "$work/web/manifest"
-sh tools/prepare-package.sh build/web_shell.bpf.o "$work/web-fake" kernox-web-shell-v1 CVE-2026-12345 1 behavior
-gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
-    --output "$work/web-fake/manifest.sig" "$work/web-fake/manifest"
-reject 'unsupported mode' "$work/web-fake"
-load "$work/web"
-reject 'duplicate detection ID' "$work/web"
-"$kernox" dashboard "$work/status" --snapshot > "$work/web.snapshot"
-grep -q '^web-alert[[:space:]]' "$work/web.snapshot"
-"$kernox" events "$work/status" > "$work/web.events"
-python3 - "$work/web.events" <<'PY'
-import json
-import sys
+reject 'web-shell rule is retired' "$work/web"
+mkdir "$work/web-input"
+cp -R "$work/web" "$work/web-input/"
+if sync_rules "$work/web-input" > "$work/web.err" 2>&1; then exit 1; fi
+grep -Fq 'web-shell rule is retired' "$work/web.err"
+if "$kernox" inventory "$work/status" | grep -q '^web-shell'; then exit 1; fi
 
-with open(sys.argv[1]) as events:
-    hits = [event for line in events if (event := json.loads(line))["event"] == "web_service_shell_exec"]
-assert hits == [{
-    "event": "web_service_shell_exec",
-    "classification": "alert",
-    "source": "web-shell",
-    "monotonic_ns": 300,
-    "pid": 23, "tid": 23, "uid": 33, "ppid": 21,
-    "parent_family": "php-fpm", "shell_name": "dash",
-    "description": "A shell executed with an immediate parent that matched a web service task name.",
-    "potential": "Potential unexpected shell activity. Legitimate application tasks can also match.",
-}]
-PY
+sh tools/prepare-package.sh build/alert-fixture.bpf.o "$work/retired-review" \
+    kernox-alert-v1 candidate-CVE-2026-98532 1 alert
+gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
+    --output "$work/retired-review/manifest.sig" "$work/retired-review/manifest"
+reject '2026 review candidate rules are retired' "$work/retired-review"
+if sync_rules "$work/retired-review" > "$work/retired-review.err" 2>&1; then exit 1; fi
+grep -Fq '2026 review candidate rules are retired' "$work/retired-review.err"
+if "$kernox" inventory "$work/status" | grep -q '^candidate-CVE-2026-'; then exit 1; fi
+
+# Old approved stores can carry this rule after its signer has been rotated out.
+mkdir "$work/sync-state/bundles/retired"
+cp -R "$work/web" "$work/retired-review" "$work/sync-state/bundles/retired/"
+gpg_cmd --yes --detach-sign --local-user 'Kernox Test Unknown' \
+    --output "$work/sync-state/bundles/retired/web/manifest.sig" "$work/web/manifest"
+
+package extra extra 1 telemetry 'Kernox Test Trusted'
+load "$work/extra"
 
 # A 16-bundle approved set must still be restored as one signed batch.
 mkdir "$work/capacity"
@@ -346,7 +464,7 @@ for index in $(seq 1 15); do
     package "capacity-$index" "capacity-$index" 1 telemetry 'Kernox Test Trusted'
     mv "$work/capacity-$index" "$work/capacity/"
 done
-# The running daemon still has web-shell, so the complete 16-rule set cannot
+# The running daemon has a manually loaded rule, so the complete 16-rule set cannot
 # fit until restart. Rejected sync must not persist or partly activate it.
 if sync_rules "$work/capacity" > "$work/capacity.err" 2>&1; then exit 1; fi
 grep -Fq 'combined running and approved set exceeds the 16-bundle limit' "$work/capacity.err"
@@ -403,9 +521,12 @@ if [ -x build/kernox-dashboard ]; then
     python3 -B tools/kernox-release "$work/trusted.gpg" "$work/alert-sync" "$work/release.tar.gz"
     tar -tzf "$work/release.tar.gz" > "$work/release-members"
     grep -Fxq 'Kernox/bundles/1/manifest.sig' "$work/release-members"
+    grep -Fxq 'Kernox/update.sh' "$work/release-members"
     if grep -Eq '\.gpg$|/tests/' "$work/release-members"; then exit 1; fi
     mkdir "$work/extract" "$work/release-install"
     tar -xzf "$work/release.tar.gz" -C "$work/extract"
+    test -x "$work/extract/Kernox/update.sh"
+    "$work/extract/Kernox/update.sh" --help | grep -Fq 'BUNDLE_OR_DIRECTORY'
     (cd "$work/extract/Kernox" && DESTDIR="$work/release-install" sh install.sh </dev/null)
     test -x "$work/release-install/usr/local/bin/kernox"
     printf x >> "$work/alert-sync/signed-alert/sensor.bpf.o"

@@ -1,5 +1,7 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,6 +15,17 @@ struct sensor {
     struct bpf_link *links[MAX_HOOKS];
     int counters_fd;
 };
+
+static const char *bpf_failure(const char *stage, int error)
+{
+    /* Sensor starts are serialized by the daemon. The caller copies the result. */
+    static char message[128];
+    char reason[64];
+    if (libbpf_strerror(error, reason, sizeof(reason)))
+        return stage;
+    snprintf(message, sizeof(message), "%s: %s", stage, reason);
+    return message;
+}
 
 void sensor_stop(struct sensor *sensor)
 {
@@ -55,10 +68,9 @@ const char *sensor_start(struct sensor **out, const struct package *package,
             if ((!tracepoint && !tracing) || hook_count == MAX_HOOKS)
                 goto fail;
             hooks[hook_count++] = program;
-        } else if (!strcmp(section, detection->web_shell ? "tracepoint/sched/sched_process_exec" :
-                                                   "tracepoint/syscalls/sys_enter_setsockopt") && !setup)
+        } else if (!strcmp(section, "tracepoint/syscalls/sys_enter_setsockopt") && !setup)
             setup = program;
-        else if (!detection->web_shell && !strcmp(section, "fentry/commit_creds") && !privilege)
+        else if (!strcmp(section, "fentry/commit_creds") && !privilege)
             privilege = program;
         else
             goto fail;
@@ -83,31 +95,42 @@ const char *sensor_start(struct sensor **out, const struct package *package,
     struct bpf_map *counters = bpf_object__find_map_by_name(sensor->object, ".bss");
     uint32_t mode = (uint32_t)detection->privilege;
     if (!events || bpf_map__type(events) != BPF_MAP_TYPE_RINGBUF ||
-        (detection->web_shell ? settings != NULL :
-            (!detection->generic_alert && (!settings || bpf_map__set_initial_value(settings, &mode, sizeof(mode))))) ||
+        (!detection->generic_alert && (!settings || bpf_map__set_initial_value(settings, &mode, sizeof(mode)))) ||
         !counters || bpf_map__type(counters) != BPF_MAP_TYPE_ARRAY ||
         bpf_map__key_size(counters) != sizeof(uint32_t) ||
         bpf_map__value_size(counters) != 2 * sizeof(uint64_t))
         goto fail;
 
     failure = "BPF load failed";
-    if (bpf_object__load(sensor->object))
+    int error = bpf_object__load(sensor->object);
+    if (error) {
+        failure = bpf_failure(failure, error);
         goto fail;
+    }
     sensor->counters_fd = bpf_map__fd(counters);
 
     failure = "ring buffer setup failed";
     sensor->ring = ring_buffer__new(bpf_map__fd(events), emit, context, NULL);
-    if (!sensor->ring)
+    if (!sensor->ring) {
+        failure = bpf_failure(failure, -errno);
         goto fail;
+    }
 
     for (size_t i = 0; i < hook_count; ++i) {
         failure = detection->generic_alert ? "signed alert hook attachment failed" :
-            i ? "commit_creds attachment failed" :
-            detection->web_shell ? "exec tracepoint attachment failed" :
-                                   "setsockopt tracepoint attachment failed";
+            i ? "commit_creds attachment failed" : "setsockopt tracepoint attachment failed";
         sensor->links[i] = bpf_program__attach(hooks[i]);
-        if (!sensor->links[i] || libbpf_get_error(sensor->links[i])) {
+        error = (int)libbpf_get_error(sensor->links[i]);
+        if (!sensor->links[i] || error) {
             sensor->links[i] = NULL;
+            const char *section = bpf_program__section_name(hooks[i]);
+            if (detection->generic_alert && section &&
+                strlen(section) <= 52 && strspn(section,
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-") == strlen(section))
+                failure = section;
+            if (!error)
+                error = -EIO;
+            failure = bpf_failure(failure, error);
             goto fail;
         }
     }

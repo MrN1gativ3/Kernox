@@ -169,14 +169,23 @@ const char *verify_package(int keyring, const struct package *package,
         return "invalid manifest";
     out->version = (unsigned int)strtoul(version, NULL, 10);
     out->privilege = !strcmp(mode, "privilege");
-    out->web_shell = !strcmp(abi, "kernox-web-shell-v1") &&
-        !strcmp(mode, "behavior") && !strcmp(out->id, "web-shell");
-    out->generic_alert = !strcmp(abi, "kernox-alert-v1") && !strcmp(mode, "alert") &&
-        strcmp(out->id, "web-shell") && strcmp(out->id, "ktls-scope");
+    if (!strcmp(out->id, "web-shell"))
+        return "web-shell rule is retired";
+    if (!strcmp(abi, "kernox-alert-v1") &&
+        !strncmp(out->id, "candidate-CVE-2026-", sizeof("candidate-CVE-2026-") - 1))
+        return "2026 review candidate rules are retired";
+    int approved_scope = !strcmp(out->id, "ktls-scope");
+    int deny_scope = !strcmp(out->id, "ktls-deny");
+    int afalg_scope = !strcmp(out->id, "afalg-deny");
+    out->generic_alert = !strcmp(abi, "kernox-alert-v1") && !strcmp(mode, "alert");
     int allowed = lane == PACKAGE_ENFORCEMENT ?
-        !strcmp(abi, "kernox-ktls-policy-v1") && !strcmp(mode, "enforce") && !strcmp(out->id, "ktls-scope") :
-        out->generic_alert || out->web_shell || (!strcmp(abi, "kernox-ktls-v1") && strcmp(out->id, "web-shell") &&
-        (out->privilege || !strcmp(mode, "telemetry")));
+        !strcmp(mode, "enforce") &&
+        ((!strcmp(abi, "kernox-ktls-policy-v1") && approved_scope) ||
+         (!strcmp(abi, "kernox-ktls-deny-v1") && deny_scope) ||
+         (!strcmp(abi, "kernox-afalg-deny-v1") && afalg_scope)) :
+        !approved_scope && !deny_scope && !afalg_scope &&
+        (out->generic_alert || (!strcmp(abi, "kernox-ktls-v1") &&
+        (out->privilege || !strcmp(mode, "telemetry"))));
     int length = snprintf(canonical, sizeof(canonical),
                           "%s\nid=%s\nversion=%u\nmode=%s\nsha256=%s\n",
                           abi, out->id, out->version, mode, digest);
@@ -216,15 +225,15 @@ struct alert_text package_alert_text(const struct detection *detection)
 {
     if (detection->text.description[0])
         return detection->text;
-    if (detection->web_shell)
-        return (struct alert_text){
-            "A shell executed with an immediate parent that matched a web service task name.",
-            "Potential unexpected shell activity. Legitimate application tasks can also match.",
-        };
     if (detection->privilege)
         return (struct alert_text){
             "A process changed to effective UID 0 after a recent kTLS configuration attempt.",
             "Potential privilege escalation. Authorized transitions can also match.",
+        };
+    if (!detection->generic_alert)
+        return (struct alert_text){
+            "Records attempts to configure kernel TLS transmit or receive.",
+            "Telemetry only. This rule does not generate alerts.",
         };
     return (struct alert_text){
         "The signed rule matched its runtime evidence conditions.",
@@ -236,8 +245,6 @@ const char *package_mode(const struct detection *detection)
 {
     if (detection->generic_alert)
         return "alert";
-    if (detection->web_shell)
-        return "behavior";
     return detection->privilege ? "privilege" : "telemetry";
 }
 

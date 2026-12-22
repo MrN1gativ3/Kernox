@@ -2,7 +2,32 @@
 #include <string.h>
 
 #include "dashboard_model.h"
-#include "web_shell.h"
+#include "web_shell_history.h"
+
+enum prevention_state dashboard_prevention_state(const char *status)
+{
+    g_auto(GStrv) lines = g_strsplit(status, "\n", -1);
+    const char *load = NULL, *active = NULL;
+    for (guint i = 0; lines[i]; ++i) {
+        if (g_str_has_prefix(lines[i], "LoadState="))
+            load = lines[i] + strlen("LoadState=");
+        else if (g_str_has_prefix(lines[i], "ActiveState="))
+            active = lines[i] + strlen("ActiveState=");
+    }
+    if (!g_strcmp0(load, "not-found"))
+        return PREVENTION_NOT_INSTALLED;
+    if (g_strcmp0(load, "loaded"))
+        return PREVENTION_UNKNOWN;
+    if (!g_strcmp0(active, "active"))
+        return PREVENTION_ATTACHED;
+    if (!g_strcmp0(active, "inactive"))
+        return PREVENTION_OFF;
+    if (!g_strcmp0(active, "failed"))
+        return PREVENTION_FAILED;
+    if (!g_strcmp0(active, "activating") || !g_strcmp0(active, "deactivating"))
+        return PREVENTION_CHANGING;
+    return PREVENTION_UNKNOWN;
+}
 
 enum dashboard_alert_view dashboard_alert_view(const struct dashboard_snapshot *snapshot,
                                                 gboolean checked, gboolean connected)
@@ -78,6 +103,31 @@ static gboolean copy_rule_text(const char *value, char destination[MAX_RULE_TEXT
     return TRUE;
 }
 
+static gboolean copy_task_name(const char *value, char name[KERNOX_TASK_NAME])
+{
+    if (strlen(value) >= KERNOX_TASK_NAME)
+        return FALSE;
+    for (const char *p = value; *p; ++p) {
+        if (*p < ' ' || *p > '~')
+            return FALSE;
+    }
+    g_strlcpy(name, value, KERNOX_TASK_NAME);
+    return TRUE;
+}
+
+static gboolean parse_process(char **fields, struct process_context *process)
+{
+    guint64 ppid, cpu;
+    if (!copy_task_name(fields[0], process->task) || !copy_task_name(fields[1], process->parent) ||
+        !unsigned_field(fields[2], &ppid) || ppid > G_MAXUINT32 ||
+        !unsigned_field(fields[3], &cpu) || cpu > G_MAXUINT32)
+        return FALSE;
+    process->ppid = (__u32)ppid;
+    process->cpu = (__u32)cpu;
+    process->present = KERNOX_PROCESS_CONTEXT_PRESENT;
+    return TRUE;
+}
+
 gboolean dashboard_parse_snapshot(const char *text, struct dashboard_snapshot *snapshot)
 {
     size_t length = strlen(text);
@@ -98,13 +148,14 @@ gboolean dashboard_parse_snapshot(const char *text, struct dashboard_snapshot *s
         guint count = g_strv_length(field);
         guint fields = !strcmp(field[0], "alert") ? 11 :
             !strcmp(field[0], "signed-alert") ? 10 : !strcmp(field[0], "web-alert") ? 12 : 0;
-        if (fields && (count == fields || count == fields + 2) &&
+        if (fields && (count == fields || count == fields + 2 || count == fields + 6) &&
             next.alert_count < DASHBOARD_MAX_ALERTS) {
             struct dashboard_alert *alert = &next.alerts[next.alert_count];
             if (!parse_alert(field, alert) ||
-                (count == fields + 2 &&
+                (count >= fields + 2 &&
                  (!copy_rule_text(field[fields], alert->text.description) ||
                   !copy_rule_text(field[fields + 1], alert->text.potential))) ||
+                (count == fields + 6 && !parse_process(field + fields + 2, &alert->process)) ||
                 (next.alert_count && alert[-1].sequence >= alert->sequence))
                 return FALSE;
             ++next.alert_count;

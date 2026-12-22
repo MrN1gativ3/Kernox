@@ -1,0 +1,11 @@
+[Unit]
+Description=Kernox scoped kernel TLS prevention
+After=local-fs.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStartPre=/usr/bin/mkdir -p /sys/fs/cgroup/kernox-protect-ktls
+ExecStart=/usr/local/bin/kernox-ktls-guard --protect-scope kernox-protect-ktls /etc/kernox/ktls-prevention
+TimeoutStartSec=30s
+NoNewPrivileges=true

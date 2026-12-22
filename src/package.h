@@ -22,7 +22,7 @@ struct detection {
     char id[64];
     unsigned int version;
     int privilege;
-    int web_shell, generic_alert;
+    int generic_alert;
     char digest[65];
     struct alert_text text;
 };

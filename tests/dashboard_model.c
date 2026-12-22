@@ -2,6 +2,18 @@
 
 int main(void)
 {
+    g_assert_cmpint(dashboard_prevention_state("LoadState=loaded\nActiveState=active\n"),
+                    ==, PREVENTION_ATTACHED);
+    g_assert_cmpint(dashboard_prevention_state("ActiveState=activating\nLoadState=loaded\n"),
+                    ==, PREVENTION_CHANGING);
+    g_assert_cmpint(dashboard_prevention_state("LoadState=loaded\nActiveState=inactive\n"),
+                    ==, PREVENTION_OFF);
+    g_assert_cmpint(dashboard_prevention_state("LoadState=not-found\nActiveState=inactive\n"),
+                    ==, PREVENTION_NOT_INSTALLED);
+    g_assert_cmpint(dashboard_prevention_state("LoadState=loaded\nActiveState=failed\n"),
+                    ==, PREVENTION_FAILED);
+    g_assert_cmpint(dashboard_prevention_state("ActiveState=active\n"),
+                    ==, PREVENTION_UNKNOWN);
     const char *header = "kernox-alerts-v1\t100\t1000\ncoverage\t1\t0\t0\t0\t0\n";
     struct dashboard_snapshot snapshot;
     g_assert_true(dashboard_parse_snapshot(header, &snapshot));
@@ -47,5 +59,13 @@ int main(void)
     g_assert_true(dashboard_parse_snapshot(described, &snapshot));
     g_assert_cmpstr(snapshot.alerts[0].text.description, ==, "Observed \"test\" evidence.");
     g_assert_cmpstr(snapshot.alerts[0].text.potential, ==, "Potential match worth reviewing.");
+    g_autofree char *context = g_strconcat(header,
+        "signed-alert\t1\tfixture-exec\t2\t900\t1797590000000\t12\t12\t1000\t1"
+        "\tObserved fixture.\tPotential match.\tworker\tparent\t8\t3\n", NULL);
+    g_assert_true(dashboard_parse_snapshot(context, &snapshot));
+    g_assert_cmpstr(snapshot.alerts[0].process.task, ==, "worker");
+    g_assert_cmpstr(snapshot.alerts[0].process.parent, ==, "parent");
+    g_assert_cmpuint(snapshot.alerts[0].process.ppid, ==, 8);
+    g_assert_cmpuint(snapshot.alerts[0].process.cpu, ==, 3);
     return 0;
 }

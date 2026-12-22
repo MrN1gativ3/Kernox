@@ -3,12 +3,14 @@
 
 #include <glib.h>
 #include "alert_text.h"
+#include "process_context.h"
 
 enum { DASHBOARD_MAX_ALERTS = 16 };
 
 struct dashboard_alert {
     char id[64];
     struct alert_text text;
+    struct process_context process;
     guint64 sequence, version, monotonic_ns, received_ms, pid, tid, old_euid, new_euid, ktls_age_ns;
     guint64 uid, ppid;
     guint parent, shell;
@@ -33,5 +35,12 @@ enum dashboard_alert_view {
 
 enum dashboard_alert_view dashboard_alert_view(const struct dashboard_snapshot *snapshot,
                                                 gboolean checked, gboolean connected);
+
+enum prevention_state {
+    PREVENTION_UNKNOWN, PREVENTION_NOT_INSTALLED, PREVENTION_OFF,
+    PREVENTION_CHANGING, PREVENTION_ATTACHED, PREVENTION_FAILED,
+};
+
+enum prevention_state dashboard_prevention_state(const char *status);
 
 #endif

@@ -17,6 +17,11 @@ a new event parser for each rule. Existing package ABIs remain supported.
   only on a rule match. Use a kernel monotonic timestamp and a nonzero evidence
   code. The process identity may be zero where the hook cannot identify a task.
   The daemon takes the source ID from the verified manifest.
+- A rule can append the fixed `struct process_context` in `src/process_context.h`
+  immediately after its alert record. `src/process_context.bpf.h` captures the
+  current task and parent names, parent PID, and CPU at the hook. This carries
+  kernel task names and excludes argv, environment, and executable paths.
+  Upgrade the daemon and dashboard before deploying objects with this trailer.
 - Correlate across hooks in bounded, unpinned maps if the rule needs state.
   Age out stale observations, account for loss, and distinguish PID reuse where
   relevant. Reattaching starts with new maps.
@@ -33,10 +38,10 @@ It is a harmless ABI fixture with no CVE attribution. For a reviewed production
 rule, compile its object and package it under a new ID. Supply the observed condition and potential interpretation as two single-line printable ASCII fields, up to 128 characters each. Both are in the signed manifest and render as plain text in the dashboard. Bump the package version when changing either field:
 
 ```sh
-sh tools/prepare-package.sh build/rule.bpf.o build/packages/my-rule kernox-alert-v1 my-rule 1 alert \
+sh tools/prepare-package.sh build/rule.bpf.o bundle-output/my-rule kernox-alert-v1 my-rule 1 alert \
     "Observed condition backed by runtime evidence." \
     "Potential consequence. Explain what a benign match could look like."
-bundle=build/packages/my-rule
+bundle=bundle-output/my-rule
 gpg --local-user "$MAINTAINER_FINGERPRINT" --detach-sign \
     --output "$bundle/manifest.sig" "$bundle/manifest"
 ./build/kernox verify-package /path/to/alert-maintainers.gpg "$bundle"

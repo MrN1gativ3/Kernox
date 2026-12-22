@@ -12,12 +12,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    "LICENSE", "install.sh", "uninstall.sh", "build/kernox", "build/kernox-dashboard",
+    "LICENSE", "install.sh", "update.sh", "uninstall.sh", "build/kernox", "build/kernox-dashboard",
     "tools/kernox-sync", "tools/kernox-exposure", "tools/kernox-diagnostics",
     "detections/exposure.tsv", "desktop/local.kernox.Dashboard.desktop.in",
     "assets/kernox.svg", "packaging/kernox.service", "packaging/desktop-session.sh",
     "packaging/notify-desktop.sh", "desktop/panel/extension.js", "desktop/panel/metadata.json",
-    "desktop/panel/panel-symbolic.svg",
+    "desktop/panel/panel-symbolic.svg", "desktop/panel/alert-snapshot.js",
 )
 
 

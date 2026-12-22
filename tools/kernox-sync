@@ -28,14 +28,14 @@ def identity(line):
     return match[1], match.groups()[1:]
 
 
-def directories(parent):
+def directories(parent, limit=MAX_RULES):
     paths = []
     for path in parent.iterdir():
         if path.is_symlink() or not path.is_dir():
             raise ValueError(f"expected a package directory under {parent}")
         paths.append(path)
-        if len(paths) > MAX_RULES:
-            raise ValueError(f"package directory exceeds the {MAX_RULES}-bundle limit")
+        if len(paths) > limit:
+            raise ValueError(f"package directory exceeds the {limit}-bundle limit")
     return sorted(paths)
 
 
@@ -79,6 +79,37 @@ def verified(args, paths):
     return result
 
 
+def stage_source(args, staged):
+    staged.mkdir()
+    manifest = args.source / "manifest"
+    sources = [args.source] if manifest.is_file() or manifest.is_symlink() else directories(args.source)
+    if not sources:
+        raise ValueError("no signed bundles in source directory")
+    paths = []
+    for index, source in enumerate(sources):
+        target = staged / str(index)
+        snapshot(source, target)
+        paths.append(target)
+    return verified(args, paths)
+
+
+def check_source(args):
+    with tempfile.TemporaryDirectory(prefix="kernox-check-") as scratch:
+        packages = stage_source(args, Path(scratch) / "batch")
+        for key, ((version, mode, _digest), _path) in packages.items():
+            print(f"Verified {key} v{version} ({mode})")
+
+
+def retired_bundle(path):
+    # An old signer may have been rotated out since these rules were approved.
+    prefixes = (b"kernox-web-shell-v1\nid=web-shell\n",
+                b"kernox-alert-v1\nid=candidate-CVE-2026-")
+    fd = os.open(path / "manifest", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as manifest:
+        return (stat.S_ISREG(os.fstat(fd).st_mode)
+                and manifest.read(max(map(len, prefixes))).startswith(prefixes))
+
+
 def installed(args):
     for attempt in range(25 if args.startup else 1):
         try:
@@ -100,20 +131,17 @@ def synchronize(args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         store = args.state / "bundles"
         store.mkdir(mode=0o700, exist_ok=True)
-        saved_paths = [path for batch in directories(store) for path in directories(batch)]
+        saved_paths = [
+            path for batch in directories(store, MAX_RULES + 1) for path in directories(batch)
+            if not retired_bundle(path)
+        ]
         if len(saved_paths) > MAX_RULES:
             raise ValueError(f"stored set exceeds the {MAX_RULES}-bundle atomic startup limit")
         wanted = verified(args, saved_paths)
         with tempfile.TemporaryDirectory(prefix="sync-", dir=args.state) as scratch:
             staged = Path(scratch) / "batch"
-            staged.mkdir()
             if not args.startup:
-                paths = []
-                for index, source in enumerate(directories(args.source)):
-                    target = staged / str(index)
-                    snapshot(source, target)
-                    paths.append(target)
-                for key, candidate in verified(args, paths).items():
+                for key, candidate in stage_source(args, staged).items():
                     if key in wanted:
                         if wanted[key][0] != candidate[0]:
                             raise ValueError(f"stored rule conflicts with incoming ID or version: {key}")
@@ -134,7 +162,7 @@ def synchronize(args):
             new = [str(path) for key, (_, path) in wanted.items() if key not in active]
             if new:
                 print(cli(args, "load", args.control, *new), end="")
-            if any(staged.iterdir()):
+            if not args.startup and any(staged.iterdir()):
                 sync_directory(staged)
                 staged.rename(store / Path(scratch).name)
                 sync_directory(store)
@@ -144,8 +172,10 @@ def synchronize(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, nargs="?")
-    parser.add_argument("--startup", action="store_true")
+    parser.add_argument("source", type=Path, nargs="?", help="one signed bundle or a directory of signed bundles")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--startup", action="store_true")
+    operation.add_argument("--check", action="store_true", help="verify bundles and list their identity without loading")
     parser.add_argument("--kernox", default="/usr/local/bin/kernox")
     parser.add_argument("--keyring", default="/etc/kernox/maintainers.gpg")
     parser.add_argument("--state", type=Path, default=Path("/var/lib/kernox"))
@@ -155,7 +185,10 @@ def main():
     if args.startup == (args.source is not None):
         parser.error("specify a package directory or --startup")
     try:
-        synchronize(args)
+        if args.check:
+            check_source(args)
+        else:
+            synchronize(args)
     except subprocess.CalledProcessError as error:
         print(error.stderr.strip() or "Kernox command failed", file=sys.stderr)
         return 1
