@@ -7,7 +7,7 @@ and known gaps. Keep observations and possible interpretations distinct in the
 signed metadata. [Signed eBPF rule guide](detections/ebpf-alerts.md)
 
 Include a positive fixture based on documented evidence and benign look-alikes
-that produce zero alerts. Run `make -j4 test dashboard-test` and report whether
+that produce zero alerts. Run `./build.sh test` and report whether
 you verified a synthetic match, live attachment, or live alert delivery.
 
 Keep signing keys, local bundles, build outputs, and saved alert history out

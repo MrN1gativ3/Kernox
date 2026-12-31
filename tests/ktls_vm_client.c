@@ -6,11 +6,16 @@
 /* A normal authenticated TLS request. BIO_get_ktls_send distinguishes fallback. */
 int main(int argc, char **argv)
 {
-    if (argc != 3 || (strcmp(argv[1], "ktls") && strcmp(argv[1], "fallback") &&
+    if ((argc != 3 && argc != 4) || (strcmp(argv[1], "ktls") && strcmp(argv[1], "fallback") &&
                       strcmp(argv[1], "userspace"))) {
-        fputs("Usage: ktls-vm-client ktls|fallback|userspace TRUSTED_CERT.pem\n", stderr);
+        fputs("Usage: ktls-vm-client ktls|fallback|userspace TRUSTED_CERT.pem [PORT]\n", stderr);
         return 2;
     }
+    char address[32];
+    const char *port = argc == 4 ? argv[3] : "4443";
+    if (strlen(port) != strspn(port, "0123456789") || !*port || strlen(port) > 5)
+        return 2;
+    snprintf(address, sizeof(address), "127.0.0.1:%s", port);
 
     int status = 1;
     SSL_CTX *context = SSL_CTX_new(TLS_client_method());
@@ -28,7 +33,7 @@ int main(int argc, char **argv)
     if (!connection || BIO_get_ssl(connection, &tls) != 1 || !tls ||
         X509_VERIFY_PARAM_set1_host(SSL_get0_param(tls), "localhost", 0) != 1 ||
         SSL_set_tlsext_host_name(tls, "localhost") != 1 ||
-        BIO_set_conn_hostname(connection, "127.0.0.1:4443") != 1 ||
+        BIO_set_conn_hostname(connection, address) != 1 ||
         BIO_do_connect(connection) != 1 || BIO_do_handshake(connection) != 1)
         goto cleanup;
 

@@ -8,13 +8,14 @@
 #include "alert_text.h"
 
 enum { MAX_ACTIVE = 16, MAX_BATCH = MAX_ACTIVE, MAX_MANIFEST = 512,
-       MAX_SIGNATURE = 8192, MAX_OBJECT = 128 * 1024 };
+       MAX_SIGNATURE = 8192, MAX_CATALOG = 2048, MAX_OBJECT = 128 * 1024 };
 enum package_lane { PACKAGE_ALERT, PACKAGE_ENFORCEMENT };
 
 struct package {
-    uint32_t manifest_size, signature_size, object_size;
+    uint32_t manifest_size, signature_size, catalog_size, object_size;
     unsigned char manifest[MAX_MANIFEST];
     unsigned char signature[MAX_SIGNATURE];
+    unsigned char catalog[MAX_CATALOG];
     unsigned char object[MAX_OBJECT];
 };
 
@@ -23,6 +24,7 @@ struct detection {
     unsigned int version;
     int privilege;
     int generic_alert;
+    int fault_alert;
     char digest[65];
     struct alert_text text;
 };

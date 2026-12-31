@@ -1,6 +1,7 @@
 #!/usr/bin/python3
-"""Create a local Kernox archive from already signed alert bundles."""
+"""Create a prebuilt installer and a standalone rule update from signed bundles."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import runpy
@@ -12,23 +13,36 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    "LICENSE", "install.sh", "update.sh", "uninstall.sh", "build/kernox", "build/kernox-dashboard",
-    "tools/kernox-sync", "tools/kernox-exposure", "tools/kernox-diagnostics",
+    "LICENSE", "manage.sh", "build/kernox", "build/kernox-dashboard",
+    "build/kernox-network",
+    "tools/kernox-sync", "tools/kernox-exposure",
     "detections/exposure.tsv", "desktop/local.kernox.Dashboard.desktop.in",
-    "assets/kernox.svg", "packaging/kernox.service", "packaging/desktop-session.sh",
+    "assets/kernox.svg", "packaging/kernox.service",
+    "packaging/desktop-session.sh",
     "packaging/notify-desktop.sh", "desktop/panel/extension.js", "desktop/panel/metadata.json",
     "desktop/panel/panel-symbolic.svg", "desktop/panel/alert-snapshot.js",
 )
 
 
-def create_release(keyring, source, output):
+def create_release(keyring, source, output, fault_bundles=None, prevention=None):
     # Reuse sync's bounds, no-follow snapshot and verified identity checks.
     sync = runpy.run_path(str(ROOT / "tools/kernox-sync"))
     sources = sync["directories"](source)
+    if fault_bundles is not None:
+        additional = sync["directories"](fault_bundles)
+        if not additional or len(sources) + len(additional) > sync["MAX_RULES"]:
+            raise ValueError("Expected fault bundles within the alert loader's 16-bundle limit")
+        sources += additional
     if not sources:
         raise ValueError("At least one signed bundle is required")
-    if os.path.lexists(output):
-        raise FileExistsError(f"Release output already exists: {output}")
+    if any(character in output.name for character in ("\\", "\r", "\n")):
+        raise ValueError("release archive names must not contain backslashes or line breaks")
+    basename = output.name.removesuffix(".tar.gz")
+    rules_output = output.with_name(f"{basename}-rules.tar.gz")
+    sums_output = output.with_name(f"{basename}-SHA256SUMS")
+    for target in (output, rules_output, sums_output):
+        if os.path.lexists(target):
+            raise FileExistsError(f"Release output already exists: {target}")
 
     with tempfile.TemporaryDirectory(prefix=".kernox-release-", dir=output.parent) as scratch:
         work = Path(scratch)
@@ -39,6 +53,8 @@ def create_release(keyring, source, output):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / path, target)
         shutil.copyfile(ROOT / "packaging/release-install.md", release / "README.md")
+        public_key = release / "packaging/release-maintainers.gpg"
+        sync["stage_public_key"](keyring, public_key)
 
         bundles = release / "bundles"
         bundles.mkdir()
@@ -48,23 +64,70 @@ def create_release(keyring, source, output):
             sync["snapshot"](path, target)
             staged.append(target)
         # Verify with the exact CLI and bundle bytes shipped in the archive.
-        options = argparse.Namespace(kernox=str(release / "build/kernox"), keyring=str(keyring))
+        options = argparse.Namespace(kernox=str(release / "build/kernox"), keyring=str(public_key))
         sync["verified"](options, staged)
+        if prevention is not None:
+            guard = release / "build/kernox-ktls-guard"
+            shutil.copy(ROOT / "build/kernox-ktls-guard", guard)
+            shutil.copy(ROOT / "packaging/kernox-prevention@.service", release / "packaging/")
+            evidence = ("catalog", "manifest.sig")
+            catalog = tuple((staged[0] / name).read_bytes() for name in evidence)
+            if any(tuple((path / name).read_bytes() for name in evidence) != catalog for path in staged):
+                raise ValueError("All unified alert bundles must carry the same signature")
+            profiles = set()
+            for index, path in enumerate(sync["directories"](prevention), 1):
+                target = release / "prevention-bundles" / str(index)
+                target.parent.mkdir(exist_ok=True)
+                sync["snapshot"](path, target)
+                if tuple((target / name).read_bytes() for name in evidence) != catalog:
+                    raise ValueError("Alert and prevention bundles must carry the same signature")
+                profile = subprocess.run(
+                    [guard, "--verify-package", public_key, target, "--identity"],
+                    text=True, capture_output=True, timeout=30, check=True,
+                ).stdout.strip()
+                if profile in profiles:
+                    raise ValueError(f"Duplicate prevention profile: {profile}")
+                profiles.add(profile)
+            if not profiles:
+                raise ValueError("No signed prevention profiles supplied")
 
         archive = work / "release.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             tar.add(release, arcname="Kernox")
-        os.link(archive, output)
+        rules_archive = work / "rules.tar.gz"
+        with tarfile.open(rules_archive, "w:gz") as tar:
+            tar.add(bundles, arcname="bundles")
+        sums = work / "SHA256SUMS"
+        archives = ((archive, output), (rules_archive, rules_output))
+        with sums.open("x", encoding="utf-8") as checksums:
+            for path, target in archives:
+                with path.open("rb") as asset:
+                    digest = hashlib.file_digest(asset, "sha256").hexdigest()
+                checksums.write(f"{digest}  {target.name}\n")
+
+        published = []
+        try:
+            for path, target in (*archives, (sums, sums_output)):
+                os.link(path, target)
+                published.append(target)
+        except OSError:
+            for target in published:
+                target.unlink()
+            raise
+    return rules_output, sums_output
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("keyring", type=Path, help="explicitly verified public keyring, kept out of the archive")
+    parser.add_argument("keyring", type=Path, help="public verification keyring to include in the installer")
     parser.add_argument("bundles", type=Path, help="directory containing ready-to-release signed bundles")
     parser.add_argument("output", type=Path, help="new archive path in an existing directory")
+    parser.add_argument("--ebpf-faults", type=Path, help="additional signed eBPF alert packages")
+    parser.add_argument("--prevention", type=Path, help="prevention packages covered by the same signed catalog")
     args = parser.parse_args()
     try:
-        create_release(args.keyring.absolute(), args.bundles, args.output.absolute())
+        rules, checksums = create_release(args.keyring.absolute(), args.bundles, args.output.absolute(),
+                                          args.ebpf_faults, args.prevention)
     except subprocess.CalledProcessError as error:
         print(error.stderr.strip() or "Package verification failed", file=sys.stderr)
         return 1
@@ -72,6 +135,8 @@ def main():
         print(f"Kernox release: {error}", file=sys.stderr)
         return 1
     print(f"Kernox archive created: {args.output}")
+    print(f"Signed alert update created: {rules}")
+    print(f"SHA-256 checksums created: {checksums}")
     return 0
 
 

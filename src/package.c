@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "package.h"
+#include "scope_profiles.h"
 
 static ssize_t read_bounded(int fd, void *buffer, size_t capacity)
 {
@@ -58,6 +59,14 @@ int read_package(const char *directory, struct package *package)
                             &package->signature_size) ||
                 read_member(fd, "sensor.bpf.o", package->object, sizeof(package->object),
                             &package->object_size);
+    if (!error) {
+        struct stat catalog;
+        if (!fstatat(fd, "catalog", &catalog, AT_SYMLINK_NOFOLLOW))
+            error = read_member(fd, "catalog", package->catalog, sizeof(package->catalog),
+                                &package->catalog_size);
+        else if (errno != ENOENT)
+            error = -1;
+    }
     close(fd);
     return error ? -1 : 0;
 }
@@ -91,7 +100,9 @@ int open_keyring(const char *path)
 
 static int good_signature(int keyring, const struct package *package)
 {
-    int manifest = sealed_bytes("kernox-manifest", package->manifest, package->manifest_size);
+    int manifest = package->catalog_size ?
+        sealed_bytes("kernox-catalog", package->catalog, package->catalog_size) :
+        sealed_bytes("kernox-manifest", package->manifest, package->manifest_size);
     int signature = sealed_bytes("kernox-signature", package->signature, package->signature_size);
     int valid = 0;
     if (manifest >= 0 && signature >= 0) {
@@ -129,6 +140,36 @@ static int good_signature(int keyring, const struct package *package)
     return valid;
 }
 
+static int catalog_contains_manifest(const struct package *package)
+{
+    static const char header[] = "kernox-bundle-v1\n";
+    if (!package->catalog_size)
+        return 1;
+    const size_t offset = sizeof(header) - 1;
+    if (package->catalog_size <= offset || (package->catalog_size - offset) % 65 ||
+        memcmp(package->catalog, header, offset))
+        return 0;
+    unsigned char hash[32];
+    unsigned int size;
+    if (EVP_Digest(package->manifest, package->manifest_size, hash, &size, EVP_sha256(), NULL) != 1 ||
+        size != sizeof(hash))
+        return 0;
+    char digest[65];
+    for (size_t i = 0; i < sizeof(hash); ++i)
+        snprintf(digest + 2 * i, 3, "%02x", hash[i]);
+    int found = 0;
+    for (size_t i = offset; i < package->catalog_size; i += 65) {
+        const unsigned char *entry = package->catalog + i;
+        if (entry[64] != '\n')
+            return 0;
+        for (size_t j = 0; j < 64; ++j)
+            if (!memchr("0123456789abcdef", entry[j], 16))
+                return 0;
+        found |= !memcmp(entry, digest, 64);
+    }
+    return found;
+}
+
 static int read_rule_text(const char **cursor, const char *end, const char *prefix,
                           char output[MAX_RULE_TEXT + 1])
 {
@@ -154,11 +195,14 @@ const char *verify_package(int keyring, const struct package *package,
 {
     if (!package->manifest_size || package->manifest_size >= MAX_MANIFEST ||
         !package->object_size || package->object_size > MAX_OBJECT ||
-        !package->signature_size || package->signature_size > MAX_SIGNATURE)
+        !package->signature_size || package->signature_size > MAX_SIGNATURE ||
+        package->catalog_size > MAX_CATALOG)
         return "invalid package sizes";
 
     if (!good_signature(keyring, package))
         return "signature verification failed";
+    if (!catalog_contains_manifest(package))
+        return "manifest is not listed in the signed bundle catalog";
 
     char manifest[MAX_MANIFEST], canonical[MAX_MANIFEST], digest[65], mode[16], abi[32];
     char version[10];
@@ -174,16 +218,20 @@ const char *verify_package(int keyring, const struct package *package,
     if (!strcmp(abi, "kernox-alert-v1") &&
         !strncmp(out->id, "candidate-CVE-2026-", sizeof("candidate-CVE-2026-") - 1))
         return "2026 review candidate rules are retired";
-    int approved_scope = !strcmp(out->id, "ktls-scope");
-    int deny_scope = !strcmp(out->id, "ktls-deny");
+    if (!strcmp(out->id, "ktls-scope") || !strcmp(out->id, "ktls-deny"))
+        return "kTLS prevention is retired; Dirty Wrap is alert-only";
     int afalg_scope = !strcmp(out->id, "afalg-deny");
-    out->generic_alert = !strcmp(abi, "kernox-alert-v1") && !strcmp(mode, "alert");
+    int scoped_feature = 0;
+#define MATCH_SCOPE(name, first, second, third, fourth) scoped_feature |= !strcmp(out->id, name);
+    KERNOX_SCOPED_PROFILES(MATCH_SCOPE)
+#undef MATCH_SCOPE
+    out->fault_alert = !strcmp(abi, "kernox-x86-fault-v1") && !strcmp(mode, "alert");
+    out->generic_alert = out->fault_alert || (!strcmp(abi, "kernox-alert-v1") && !strcmp(mode, "alert"));
     int allowed = lane == PACKAGE_ENFORCEMENT ?
         !strcmp(mode, "enforce") &&
-        ((!strcmp(abi, "kernox-ktls-policy-v1") && approved_scope) ||
-         (!strcmp(abi, "kernox-ktls-deny-v1") && deny_scope) ||
-         (!strcmp(abi, "kernox-afalg-deny-v1") && afalg_scope)) :
-        !approved_scope && !deny_scope && !afalg_scope &&
+        ((!strcmp(abi, "kernox-afalg-deny-v1") && afalg_scope) ||
+         (!strcmp(abi, "kernox-scoped-v1") && scoped_feature)) :
+        !afalg_scope && !scoped_feature &&
         (out->generic_alert || (!strcmp(abi, "kernox-ktls-v1") &&
         (out->privilege || !strcmp(mode, "telemetry"))));
     int length = snprintf(canonical, sizeof(canonical),

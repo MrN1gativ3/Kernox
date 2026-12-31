@@ -6,6 +6,7 @@
 private-keys-v1.d/
 *.gpg
 .gnupg/
+/.local-signing/
 .env
 
 # Build artifacts

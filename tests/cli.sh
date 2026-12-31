@@ -2,7 +2,9 @@
 set -eu
 
 kernox=$1
-test "$("$kernox" --version)" = 'Kernox v0.1.0'
+version=$(sed -n 's/^#define KERNOX_VERSION "\(.*\)"$/\1/p' src/version.h)
+test -n "$version"
+test "$("$kernox" --version)" = "Kernox $version"
 cve=CVE-2026-145930
 
 expect_usage_error() {

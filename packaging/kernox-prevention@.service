@@ -1,0 +1,10 @@
+[Unit]
+Description=Kernox scoped prevention for %i
+After=local-fs.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/kernox-ktls-guard --protect-listed %i
+TimeoutStartSec=30s
+NoNewPrivileges=true

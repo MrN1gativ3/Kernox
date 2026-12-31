@@ -29,14 +29,13 @@ gpg_cmd --export "Kernox Test Unknown" > "$work/other.gpg"
 test -s "$work/trusted.gpg"
 if [ "${3:-}" = signing ]; then
     guard=$4
-    alert_object=$5
-    deny_object=$6
-    afalg_object=$7
+    alert_object=$object
+    afalg_object=$5
     mkdir "$work/esp" "$work/rxrpc"
     cp detections/CVE-2026-43284/esp.policy "$work/esp/manifest"
     cp detections/CVE-2026-43500/rxrpc.policy "$work/rxrpc/manifest"
     enforce_package() {
-        sh tools/prepare-package.sh "$2" "$work/$1" "${4:-kernox-ktls-policy-v1}" "${5:-ktls-scope}" 1 "$3"
+        sh tools/prepare-package.sh "$2" "$work/$1" "$4" "$5" 1 "$3"
     }
     sign_package() {
         gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
@@ -71,44 +70,13 @@ if [ "${3:-}" = signing ]; then
     if module_policy --keyring "$work/trusted.gpg" "$work/esp" > "$work/error" 2>&1; then exit 1; fi
     grep -F 'unrecognized boot policy' "$work/error"
 
-    enforce_package unsigned "$object" enforce
-    reject_enforcement 'missing or invalid package member' "$work/trusted.gpg" "$work/unsigned"
-    enforce_package valid "$object" enforce
-    sign_package valid
-    "$guard" --verify-package "$work/trusted.gpg" "$work/valid"
-    reject_enforcement 'signature verification failed' "$work/other.gpg" "$work/valid"
-    if "$kernox" verify-package "$work/trusted.gpg" "$work/valid" > "$work/error" 2>&1; then
-        echo 'Unexpected alert-lane verification success for enforcement package' >&2
-        exit 1
-    fi
-    grep -F 'unsupported mode' "$work/error"
+    enforce_package retired-ktls "$afalg_object" enforce kernox-ktls-deny-v1 ktls-deny
+    sign_package retired-ktls
+    reject_enforcement 'kTLS prevention is retired' "$work/trusted.gpg" "$work/retired-ktls"
+    enforce_package retired-scope "$afalg_object" enforce kernox-ktls-policy-v1 ktls-scope
+    sign_package retired-scope
+    reject_enforcement 'kTLS prevention is retired' "$work/trusted.gpg" "$work/retired-scope"
 
-    cp -R "$work/valid" "$work/tampered"
-    printf x >> "$work/tampered/sensor.bpf.o"
-    reject_enforcement 'sensor digest mismatch' "$work/trusted.gpg" "$work/tampered"
-    enforce_package wrong-mode "$object" telemetry
-    sign_package wrong-mode
-    reject_enforcement 'unsupported mode' "$work/trusted.gpg" "$work/wrong-mode"
-    enforce_package wrong-object "$alert_object" enforce
-    sign_package wrong-object
-    reject_enforcement 'unsupported enforcement object ABI' "$work/trusted.gpg" "$work/wrong-object"
-
-    enforce_package deny-unsigned "$deny_object" enforce kernox-ktls-deny-v1 ktls-deny
-    reject_enforcement 'missing or invalid package member' "$work/trusted.gpg" "$work/deny-unsigned"
-    sign_package deny-unsigned
-    "$guard" --verify-package "$work/trusted.gpg" "$work/deny-unsigned"
-    reject_enforcement 'signature verification failed' "$work/other.gpg" "$work/deny-unsigned"
-    if "$kernox" verify-package "$work/trusted.gpg" "$work/deny-unsigned" > "$work/error" 2>&1; then exit 1; fi
-    grep -F 'unsupported mode' "$work/error"
-    cp -R "$work/deny-unsigned" "$work/deny-tampered"
-    printf x >> "$work/deny-tampered/sensor.bpf.o"
-    reject_enforcement 'sensor digest mismatch' "$work/trusted.gpg" "$work/deny-tampered"
-    enforce_package deny-wrong-mode "$deny_object" telemetry kernox-ktls-deny-v1 ktls-deny
-    sign_package deny-wrong-mode
-    reject_enforcement 'unsupported mode' "$work/trusted.gpg" "$work/deny-wrong-mode"
-    enforce_package deny-wrong-object "$object" enforce kernox-ktls-deny-v1 ktls-deny
-    sign_package deny-wrong-object
-    reject_enforcement 'unsupported enforcement object ABI' "$work/trusted.gpg" "$work/deny-wrong-object"
     enforce_package afalg "$afalg_object" enforce kernox-afalg-deny-v1 afalg-deny
     reject_enforcement 'missing or invalid package member' "$work/trusted.gpg" "$work/afalg"
     sign_package afalg
@@ -116,33 +84,116 @@ if [ "${3:-}" = signing ]; then
     reject_enforcement 'signature verification failed' "$work/other.gpg" "$work/afalg"
     if "$kernox" verify-package "$work/trusted.gpg" "$work/afalg" > "$work/error" 2>&1; then exit 1; fi
     grep -F 'unsupported mode' "$work/error"
-    enforce_package afalg-wrong-object "$deny_object" enforce kernox-afalg-deny-v1 afalg-deny
+    enforce_package afalg-wrong-object "$alert_object" enforce kernox-afalg-deny-v1 afalg-deny
     sign_package afalg-wrong-object
     reject_enforcement 'unsupported enforcement object ABI' "$work/trusted.gpg" "$work/afalg-wrong-object"
     cp -R "$work/afalg" "$work/afalg-tampered"
     printf x >> "$work/afalg-tampered/sensor.bpf.o"
     reject_enforcement 'sensor digest mismatch' "$work/trusted.gpg" "$work/afalg-tampered"
+    for metadata in detections/CVE-*/scope.id; do
+        cve=$(basename "$(dirname "$metadata")")
+        id=$(cat "$metadata")
+        profile="scoped-$cve"
+        enforce_package "$profile" "build/$cve.scope.bpf.o" enforce kernox-scoped-v1 "$id"
+        reject_enforcement 'missing or invalid package member' "$work/trusted.gpg" "$work/$profile"
+        sign_package "$profile"
+        "$guard" --verify-package "$work/trusted.gpg" "$work/$profile"
+        reject_enforcement 'signature verification failed' "$work/other.gpg" "$work/$profile"
+        if "$kernox" verify-package "$work/trusted.gpg" "$work/$profile" > "$work/error" 2>&1; then exit 1; fi
+        grep -F 'unsupported mode' "$work/error"
+        printf x >> "$work/$profile/sensor.bpf.o"
+        reject_enforcement 'sensor digest mismatch' "$work/trusted.gpg" "$work/$profile"
+    done
+    enforce_package scoped-wrong-hook build/CVE-2026-81000.scope.bpf.o enforce kernox-scoped-v1 tcp-filter-deny
+    sign_package scoped-wrong-hook
+    reject_enforcement 'unsupported enforcement object ABI' "$work/trusted.gpg" "$work/scoped-wrong-hook"
+
+    enforce_package catalog-prevention build/CVE-2026-53236.scope.bpf.o enforce kernox-scoped-v1 tcp-filter-deny
+    sh tools/prepare-package.sh build/alert-fixture.bpf.o "$work/catalog-alert" kernox-alert-v1 catalog-alert 1 alert
+    {
+        printf 'kernox-bundle-v1\n'
+        sha256sum "$work/catalog-prevention/manifest" "$work/catalog-alert/manifest" | cut -d ' ' -f 1
+    } > "$work/catalog"
+    gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' --output "$work/catalog.sig" "$work/catalog"
+    for bundle in catalog-prevention catalog-alert; do
+        cp "$work/catalog" "$work/$bundle/catalog"
+        cp "$work/catalog.sig" "$work/$bundle/manifest.sig"
+    done
+    "$kernox" verify-package "$work/trusted.gpg" "$work/catalog-alert"
+    "$guard" --verify-package "$work/trusted.gpg" "$work/catalog-prevention"
+    reject_enforcement 'signature verification failed' "$work/other.gpg" "$work/catalog-prevention"
+    reject_enforcement 'unsupported mode' "$work/trusted.gpg" "$work/catalog-alert"
+    if "$kernox" verify-package "$work/trusted.gpg" "$work/catalog-prevention" > "$work/error" 2>&1; then exit 1; fi
+    grep -F 'unsupported mode' "$work/error"
+    cp -R "$work/catalog-prevention" "$work/catalog-unlisted"
+    sed -i 's/^version=1$/version=2/' "$work/catalog-unlisted/manifest"
+    reject_enforcement 'manifest is not listed' "$work/trusted.gpg" "$work/catalog-unlisted"
+    cp -R "$work/catalog-prevention" "$work/catalog-tampered"
+    printf x >> "$work/catalog-tampered/sensor.bpf.o"
+    reject_enforcement 'sensor digest mismatch' "$work/trusted.gpg" "$work/catalog-tampered"
+
     if [ -x build/kernox-dashboard ]; then
+        mkdir "$work/unified-alerts" "$work/unified-prevention" "$work/unpacked" "$work/unified-install"
+        cp -R "$work/catalog-alert" "$work/unified-alerts/"
+        cp -R "$work/catalog-prevention" "$work/unified-prevention/"
+        python3 -B tools/kernox-release "$work/trusted.gpg" "$work/unified-alerts" "$work/unified.tar.gz" \
+            --prevention "$work/unified-prevention"
+        tar -xf "$work/unified.tar.gz" -C "$work/unpacked"
+        extracted="$work/unpacked/Kernox"
+        cmp "$extracted/bundles/1/manifest.sig" "$extracted/prevention-bundles/1/manifest.sig"
+        (cd "$work" && sha256sum --check unified-SHA256SUMS)
+        (cd "$extracted" && DESTDIR="$work/unified-install" sh manage.sh install)
+        cmp "$work/trusted.gpg" "$work/unified-install/etc/kernox/maintainers.gpg"
+        test -f "$work/unified-install/etc/systemd/system/kernox-prevention@.service"
+        grep -Fxq tcp-filter-deny "$work/unified-install/etc/kernox/prevention.allow"
+        : > "$work/unified-install/etc/kernox/prevention.allow"
+        (cd "$extracted" && DESTDIR="$work/unified-install" sh manage.sh install)
+        test ! -s "$work/unified-install/etc/kernox/prevention.allow"
+        printf x >> "$extracted/prevention-bundles/1/sensor.bpf.o"
+        if (cd "$extracted" && DESTDIR="$work/unified-install" sh manage.sh install); then exit 1; fi
+        test ! -s "$work/unified-install/etc/kernox/prevention.allow"
+        cmp "$work/catalog-prevention/sensor.bpf.o" "$work/unified-install/etc/kernox/prevention/tcp-filter-deny/sensor.bpf.o"
+
         mkdir "$work/install"
         staged_install() {
-            DESTDIR="$work/install" sh install.sh --prevention-bundle "$work/$1" "${2:-$work/trusted.gpg}"
+            DESTDIR="$work/install" sh manage.sh install --prevention-bundle "$work/$1" "${2:-$work/trusted.gpg}"
         }
-        for invalid in unsigned valid deny-tampered afalg; do
+        for invalid in retired-ktls retired-scope afalg-tampered catalog-unlisted; do
             if staged_install "$invalid" > "$work/error" 2>&1; then exit 1; fi
         done
-        test ! -e "$work/install/etc/systemd/system/kernox-ktls-prevention.service"
+        test ! -e "$work/install/etc/systemd/system/kernox-prevention@.service"
         test ! -e "$work/install/etc/kernox/enforcement.gpg"
-        staged_install deny-unsigned
-        cmp "$work/trusted.gpg" "$work/install/etc/kernox/enforcement.gpg"
-        cmp "$work/deny-unsigned/sensor.bpf.o" "$work/install/etc/kernox/ktls-prevention/sensor.bpf.o"
-        test -f "$work/install/etc/systemd/system/kernox-ktls-prevention.service"
-        sed -i 's/^version=1$/version=2/' "$work/deny-unsigned/manifest"
-        gpg_cmd --local-user 'Kernox Test Trusted' --detach-sign --yes --output \
-            "$work/deny-unsigned/manifest.sig" "$work/deny-unsigned/manifest"
-        DESTDIR="$work/install" sh install.sh --prevention-bundle "$work/deny-unsigned"
-        cmp "$work/deny-unsigned/manifest.sig" "$work/install/etc/kernox/ktls-prevention/manifest.sig"
-        if staged_install deny-tampered > "$work/error" 2>&1; then exit 1; fi
-        cmp "$work/deny-unsigned/sensor.bpf.o" "$work/install/etc/kernox/ktls-prevention/sensor.bpf.o"
+        mkdir -p "$work/install/etc/kernox/ktls-prevention" "$work/install/etc/kernox/prevention/ktls-deny"
+        printf '%s\n' afalg-deny ktls-deny ktls-scope > "$work/install/etc/kernox/prevention.allow"
+        staged_install catalog-prevention
+        test ! -e "$work/install/etc/kernox/ktls-prevention"
+        test ! -e "$work/install/etc/kernox/prevention/ktls-deny"
+        grep -Fxq 'afalg-deny' "$work/install/etc/kernox/prevention.allow"
+        if grep -Eqx 'ktls-deny|ktls-scope' "$work/install/etc/kernox/prevention.allow"; then exit 1; fi
+        DESTDIR="$work/install" sh manage.sh load --prevention "$work/afalg"
+        cmp "$work/trusted.gpg" "$work/install/etc/kernox/maintainers.gpg"
+        test ! -e "$work/install/etc/kernox/enforcement.gpg"
+        cmp "$work/catalog-prevention/sensor.bpf.o" "$work/install/etc/kernox/prevention/tcp-filter-deny/sensor.bpf.o"
+        cmp "$work/catalog" "$work/install/etc/kernox/prevention/tcp-filter-deny/catalog"
+        grep -Fxq 'tcp-filter-deny' "$work/install/etc/kernox/prevention.allow"
+        test -f "$work/install/etc/systemd/system/kernox-prevention@.service"
+        mkdir -p "$work/install/var/lib/kernox/bundles/batch"
+        sh tools/prepare-package.sh "$alert_object" "$work/installed-alert" kernox-ktls-v1 CVE-2026-145930 3 telemetry
+        sign_package installed-alert
+        cp -R "$work/installed-alert" "$work/install/var/lib/kernox/bundles/batch/"
+        DESTDIR="$work/install" sh manage.sh status --signatures > "$work/status.out"
+        grep -Fq 'Alert-only signatures' "$work/status.out"
+        grep -Fq 'Verified CVE-2026-145930 v3 (telemetry)' "$work/status.out"
+        grep -Fq 'Prevention signatures' "$work/status.out"
+        grep -Fq 'Verified enforcement package tcp-filter-deny v1' "$work/status.out"
+        if DESTDIR="$work/install" sh manage.sh load --prevention "$work/retired-ktls" > "$work/error" 2>&1; then exit 1; fi
+        grep -Fq 'kTLS prevention is retired' "$work/error"
+        if DESTDIR="$work/install" sh manage.sh load --prevention "$work/catalog-tampered" > "$work/error" 2>&1; then exit 1; fi
+        grep -Fq 'sensor digest mismatch' "$work/error"
+        cmp "$work/catalog-prevention/sensor.bpf.o" "$work/install/etc/kernox/prevention/tcp-filter-deny/sensor.bpf.o"
+        printf x >> "$work/install/etc/kernox/prevention/tcp-filter-deny/manifest"
+        if DESTDIR="$work/install" sh manage.sh status --signatures > "$work/error" 2>&1; then exit 1; fi
+        grep -Fq 'manifest is not listed' "$work/error"
     fi
     exit 0
 fi
@@ -402,27 +453,29 @@ if rules | grep -Fq sync-next; then exit 1; fi
 
 if [ -x build/kernox-dashboard ]; then
     mkdir "$work/install"
-    if DESTDIR="$work/install" sh install.sh --bundles "$work/sync-input" > "$work/install.err" 2>&1; then exit 1; fi
-    grep -Fq 'requires a local bundle directory and a system installation' "$work/install.err"
-    DESTDIR="$work/install" sh install.sh </dev/null
+    if DESTDIR="$work/install" sh manage.sh install --bundles "$work/sync-input" > "$work/install.err" 2>&1; then exit 1; fi
+    grep -Fq 'requires a local rule archive or bundle directory and a system installation' "$work/install.err"
+    DESTDIR="$work/install" sh manage.sh install </dev/null
     test -x "$work/install/usr/local/bin/kernox"
+    test -x "$work/install/usr/local/bin/kernox-network"
     test ! -e "$work/install/etc/systemd/system/kernox-ktls-prevention.service"
     test ! -e "$work/install/etc/kernox/maintainers.gpg"
     mkdir -p "$work/unsafe/etc" "$work/config-target"
     ln -s "$work/config-target" "$work/unsafe/etc/kernox"
-    if DESTDIR="$work/unsafe" sh install.sh "$work/trusted.gpg" > "$work/install.err" 2>&1; then exit 1; fi
+    if DESTDIR="$work/unsafe" sh manage.sh install "$work/trusted.gpg" > "$work/install.err" 2>&1; then exit 1; fi
     grep -Fq 'configuration directory must be trusted' "$work/install.err"
-    DESTDIR="$work/install" sh install.sh "$work/trusted.gpg"
-    DESTDIR="$work/install" sh install.sh "$work/trusted.gpg"
+    DESTDIR="$work/install" sh manage.sh install "$work/trusted.gpg"
+    DESTDIR="$work/install" sh manage.sh install "$work/trusted.gpg"
     test -x "$work/install/usr/local/bin/kernox-sync"
     test -f "$work/install/usr/share/gnome-shell/extensions/kernox-panel@local.kernox/extension.js"
-    DESTDIR="$work/install" sh install.sh </dev/null
+    DESTDIR="$work/install" sh manage.sh install </dev/null
     cmp "$work/trusted.gpg" "$work/install/etc/kernox/maintainers.gpg"
     grep -Fxq "DASHBOARD_GROUP=$(id -g)" "$work/install/etc/kernox/service.conf"
-    if DESTDIR="$work/install" sh install.sh "$work/other.gpg" > "$work/install.err" 2>&1; then exit 1; fi
+    if DESTDIR="$work/install" sh manage.sh install "$work/other.gpg" > "$work/install.err" 2>&1; then exit 1; fi
     grep -Fq 'Existing trust differs' "$work/install.err"
-    DESTDIR="$work/install" sh uninstall.sh
+    DESTDIR="$work/install" sh manage.sh uninstall
     test ! -e "$work/install/usr/local/bin/kernox"
+    test ! -e "$work/install/usr/local/bin/kernox-network"
     test ! -e "$work/install/usr/local/bin/kernox-ktls-guard"
     test ! -e "$work/install/etc/systemd/system/kernox-ktls-prevention.service"
     test ! -e "$work/install/usr/share/gnome-shell/extensions/kernox-panel@local.kernox"
@@ -490,12 +543,6 @@ daemon=$!
 sync_rules --startup | grep -Fq 'Loaded 16 detection(s)'
 test "$("$kernox" inventory "$work/status" | wc -l)" -eq 16
 
-mkdir "$work/diagnostic"
-python3 -B tests/diagnostics.py "$work/diagnostic/rule.json"
-gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
-    --output "$work/diagnostic/rule.json.sig" "$work/diagnostic/rule.json"
-python3 -B tests/diagnostics.py "$work/diagnostic" "$work/trusted.gpg" "$work/other.gpg"
-
 kill "$daemon"
 wait "$daemon"
 daemon=
@@ -516,22 +563,176 @@ sync_rules "$work/alert-sync" | grep -Fq 'Loaded 1 detection(s)'
 
 
 if [ -x build/kernox-dashboard ]; then
+    for fault_object in build/CVE-*.fault.bpf.o; do
+        id=$(basename "$fault_object" .fault.bpf.o)
+        bundle="$work/fault-signatures/$id"
+        sh tools/prepare-package.sh "$fault_object" "$bundle" kernox-x86-fault-v1 "$id" 1 alert
+        gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
+            --output "$bundle/manifest.sig" "$bundle/manifest"
+    done
     # Unrelated files in a bundle must never be included in a release archive.
     cp "$work/trusted.gpg" "$work/alert-sync/signed-alert/extra.gpg"
-    python3 -B tools/kernox-release "$work/trusted.gpg" "$work/alert-sync" "$work/release.tar.gz"
+    python3 -B tools/kernox-release "$work/trusted.gpg" "$work/alert-sync" "$work/release.tar.gz" \
+        --ebpf-faults "$work/fault-signatures"
+    (cd "$work" && sha256sum --check release-SHA256SUMS)
+    mkdir "$work/checksums"
+    cp "$work/release-SHA256SUMS" "$work/release-rules.tar.gz" "$work/checksums/"
+    (cd "$work/checksums" && sha256sum --check --ignore-missing release-SHA256SUMS)
+    printf x >> "$work/checksums/release-rules.tar.gz"
+    if (cd "$work/checksums" && sha256sum --check --ignore-missing release-SHA256SUMS); then exit 1; fi
     tar -tzf "$work/release.tar.gz" > "$work/release-members"
-    grep -Fxq 'Kernox/bundles/1/manifest.sig' "$work/release-members"
-    grep -Fxq 'Kernox/update.sh' "$work/release-members"
-    if grep -Eq '\.gpg$|/tests/' "$work/release-members"; then exit 1; fi
+    test "$(grep -Ec '^Kernox/bundles/[0-9]+/manifest.sig$' "$work/release-members")" -eq 6
+    grep -Fxq 'Kernox/manage.sh' "$work/release-members"
+    test "$(grep -E '\.gpg$' "$work/release-members")" = Kernox/packaging/release-maintainers.gpg
+    if grep -Eq '/tests/|/diagnostics/|kernox-diagnostics' "$work/release-members"; then exit 1; fi
+    tar -tzf "$work/release-rules.tar.gz" > "$work/rule-members"
+    sed -n 's|^Kernox/\(bundles/.*\)|\1|p' "$work/release-members" > "$work/expected-rule-members"
+    cmp "$work/expected-rule-members" "$work/rule-members"
+    sync_rules --check "$work/release-rules.tar.gz" > "$work/verified-rules"
+    test "$(grep -c '^Verified ' "$work/verified-rules")" -eq 6
     mkdir "$work/extract" "$work/release-install"
     tar -xzf "$work/release.tar.gz" -C "$work/extract"
-    test -x "$work/extract/Kernox/update.sh"
-    "$work/extract/Kernox/update.sh" --help | grep -Fq 'BUNDLE_OR_DIRECTORY'
-    (cd "$work/extract/Kernox" && DESTDIR="$work/release-install" sh install.sh </dev/null)
+    legacy="$work/release-install"
+    mkdir -p "$legacy/etc/systemd/system" "$legacy/usr/local/bin" \
+        "$legacy/var/lib/kernox/diagnostics" "$legacy/var/lib/kernox/bundles" "$legacy/run/kernox-diagnostics"
+    touch "$legacy/etc/systemd/system/kernox-diagnostics.service" \
+        "$legacy/usr/local/bin/kernox-diagnostics" "$legacy/var/lib/kernox/diagnostics/active.json" \
+        "$legacy/var/lib/kernox/bundles/preserve"
+    test -x "$work/extract/Kernox/manage.sh"
+    "$work/extract/Kernox/manage.sh" load --help | grep -Fq 'RULE_ARCHIVE_OR_DIRECTORY'
+    (cd "$work/extract/Kernox" && DESTDIR="$work/release-install" sh manage.sh install)
+    cmp "$work/trusted.gpg" "$work/release-install/etc/kernox/maintainers.gpg"
     test -x "$work/release-install/usr/local/bin/kernox"
+    test -x "$work/release-install/usr/local/bin/kernox-network"
+    DESTDIR="$work/release-install" "$work/release-install/usr/local/bin/kernox-manage" \
+        update --check "$work/release-rules.tar.gz" > "$work/installed-verified-rules"
+    cmp "$work/verified-rules" "$work/installed-verified-rules"
+    test ! -e "$legacy/etc/systemd/system/kernox-diagnostics.service"
+    test ! -e "$legacy/usr/local/bin/kernox-diagnostics"
+    test ! -e "$legacy/var/lib/kernox/diagnostics"
+    test ! -e "$legacy/run/kernox-diagnostics"
+    test -f "$legacy/var/lib/kernox/bundles/preserve"
+    cp "$work/other.gpg" "$work/extract/Kernox/packaging/release-maintainers.gpg"
+    (cd "$work/extract/Kernox" && DESTDIR="$work/release-install" sh manage.sh install)
+    cmp "$work/trusted.gpg" "$work/release-install/etc/kernox/maintainers.gpg"
+    mkdir "$work/wrong-release-trust"
+    if (cd "$work/extract/Kernox" && DESTDIR="$work/wrong-release-trust" sh manage.sh install) \
+        > "$work/release.err" 2>&1; then exit 1; fi
+    grep -Fq 'signature verification failed' "$work/release.err"
+    test ! -e "$work/wrong-release-trust/etc/kernox/maintainers.gpg"
+
+    gpg_cmd --pinentry-mode loopback --passphrase '' --export-secret-keys 'Kernox Test Trusted' > "$work/secret.gpg"
+    if python3 -B tools/kernox-release "$work/secret.gpg" "$work/alert-sync" \
+        "$work/secret-release.tar.gz" > "$work/release.err" 2>&1; then exit 1; fi
+    grep -Fq 'use a public-key export only' "$work/release.err"
+    test ! -e "$work/secret-release.tar.gz"
+    test ! -e "$work/secret-release-rules.tar.gz"
+    test ! -e "$work/secret-release-SHA256SUMS"
+
     printf x >> "$work/alert-sync/signed-alert/sensor.bpf.o"
     if python3 -B tools/kernox-release "$work/trusted.gpg" "$work/alert-sync" \
         "$work/rejected.tar.gz" > "$work/release.err" 2>&1; then exit 1; fi
     grep -Fq 'sensor digest mismatch' "$work/release.err"
     test ! -e "$work/rejected.tar.gz"
+    test ! -e "$work/rejected-rules.tar.gz"
 fi
+
+package sync-good-v2 sync-good 2 telemetry 'Kernox Test Trusted'
+package sync-good-v3 sync-good 3 telemetry 'Kernox Test Trusted'
+package sync-good-conflict sync-good 2 privilege 'Kernox Test Trusted'
+python3 -B - "$kernox" "$work" <<'PY'
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tarfile
+from types import SimpleNamespace
+
+kernox, work = sys.argv[1], Path(sys.argv[2])
+sync = runpy.run_path("tools/kernox-sync")
+state = work / "upgrade"
+state.mkdir(mode=0o700)
+control, dashboard = state / "control", state / "status"
+control.mkdir(mode=0o700)
+dashboard.mkdir(mode=0o700)
+keyring = work / "trusted.gpg"
+args = SimpleNamespace(kernox=kernox, keyring=str(keyring), state=state,
+                       control=str(control), dashboard=str(dashboard), startup=False, update=True)
+daemon = None
+restarts = 0
+
+
+def stop():
+    if daemon is not None and daemon.poll() is None:
+        daemon.terminate()
+        daemon.wait(timeout=5)
+
+
+def restart():
+    global daemon, restarts
+    stop()
+    restarts += 1
+    daemon = subprocess.Popen([kernox, "daemon", control, keyring, dashboard],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([sys.executable, "-B", "tools/kernox-sync", "--startup",
+                    "--kernox", kernox, "--keyring", keyring, "--state", state,
+                    "--control", control, "--dashboard", dashboard],
+                   check=True, capture_output=True, text=True)
+
+
+def update(source):
+    args.source = source
+    sync["synchronize"](args)
+
+
+def version():
+    return sync["installed"](args)["sync-good"][0]
+
+
+sync["synchronize"].__globals__["restart_service"] = restart
+try:
+    restart()
+    update(work / "sync-good")
+    assert version() == "1" and restarts == 1
+    archive = work / "upgrade-rules.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(work / "sync-good-v2", arcname="bundles/1")
+    update(archive)
+    assert version() == "2" and restarts == 2
+    update(archive)
+    assert version() == "2" and restarts == 2
+    for package in ("sync-good", "sync-good-conflict"):
+        try:
+            update(work / package)
+        except ValueError as error:
+            assert "requires a higher signed version" in str(error), error
+        else:
+            raise AssertionError("downgrade or same-version change accepted")
+    rejected = work / "rejected-update.tar.gz"
+    with tarfile.open(rejected, "w:gz") as tar:
+        tar.add(work / "sync-good-v3", arcname="bundles/1")
+        tar.add(work / "fail", arcname="bundles/2")
+    try:
+        update(rejected)
+    except subprocess.CalledProcessError as error:
+        assert "simulated attachment failure" in error.stderr, error.stderr
+    else:
+        raise AssertionError("unattachable rule set was accepted")
+    assert version() == "2" and restarts == 4
+    assert not (state / "bundles.rollback").exists()
+    restart()
+    assert version() == "2"
+    bad_archive = work / "unexpected-update.tar.gz"
+    with tarfile.open(bad_archive, "w:gz") as tar:
+        tar.add(work / "sync-good-v2", arcname="unexpected")
+    try:
+        update(bad_archive)
+    except ValueError as error:
+        assert "unexpected rule archive path" in str(error), error
+    else:
+        raise AssertionError("unexpected archive member accepted")
+    assert version() == "2" and restarts == 5
+    print("PASS: release rule update, idempotency, version checks and rollback.")
+finally:
+    stop()
+PY

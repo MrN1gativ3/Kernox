@@ -1,46 +1,51 @@
-# Install Kernox from this archive
+# Install Kernox
 
-This release asset includes prebuilt Kernox and its signed alert bundles.
-Use a Linux host compatible with its distribution and CPU architecture.
+Use this prebuilt application archive on a compatible Fedora host and CPU
+architecture. It needs systemd, Python 3, GnuPG, libbpf, OpenSSL, and the GTK
+major version used for the release. Kernel rules require BTF and their specific
+hooks. GNOME prevention controls also need Polkit and a desktop agent.
 
-On Fedora the installed tools require systemd, Python 3, GnuPG,
-libbpf, OpenSSL, and the GTK major version used to build the dashboard.
-The host also needs kernel BTF and the hooks required by the signed rules.
-
-Obtain the maintainer's public verification key separately and confirm its
-full fingerprint through a trusted channel. The installer uses the invoking account’s primary Linux group for read-only dashboard access. From the extracted Kernox
-directory, run:
+Verify the application archive with its published `-SHA256SUMS` file before
+extracting. Run the check from the directory containing both downloads and
+confirm the application archive shows **OK**.
 
 ```sh
-sudo ./install.sh /path/to/verified-maintainers.gpg
-kernox-dashboard
+sha256sum --check --ignore-missing kernox-VERSION-ARCH-SHA256SUMS
 ```
 
-The installer starts the service immediately and loads verified rules from
-the adjacent `bundles/` directory. Open **Rules** and check that the alert
-rule is **Enabled**. Kernox stays disabled at boot.
-
-This archive ships alert bundles. For optional prevention, use the
-[source checkout install guide](https://github.com/MrN1gativ3/Kernox#install-both-alerting-and-prevention).
-
-On a configured host, omit the keyring to reinstall the app and restore
-approved rules:
+From the extracted Kernox directory, run the installer. Open **Kernox** from the
+app menu and check **Alert rules**.
 
 ```sh
-sudo ./install.sh
+sudo ./manage.sh install
 ```
 
-To add signed rules while the service is running, use `sudo ./update.sh` for
-the adjacent `bundles/` directory or pass a signed bundle or bundle directory
-as its argument. The updater uses the installed keyring and keeps accepted
-rules for restart. It skips copies already loaded and rejects conflicting
-versions of existing rule IDs.
+The installer uses the release's bundled public verification material for a
+fresh install. It starts the service and loads the signed rules. Kernox stays
+disabled at boot. If scoped prevention profiles are included, review their
+workload scope before enabling them in **Prevention rules**.
 
-Use `sudo ./update.sh --check /path/to/signed-bundle` to verify the signature
-and object digest before loading. A successful check identifies the rule,
-version, and mode. Kernel attachment happens when you load the bundle.
+## Update
 
-Remove the application with `sudo ./uninstall.sh`. The uninstaller retains
-the trust configuration, approved bundles, and the latest 16 saved alerts.
-Use `sudo ./uninstall.sh --purge` to also delete installed trust, bundles,
-configuration, and alert history.
+For a rule update, check the separate `*-rules.tar.gz` asset against the
+release checksum and pass the archive directly to Kernox.
+
+```sh
+sudo kernox-manage update ~/Downloads/kernox-VERSION-ARCH-rules.tar.gz
+```
+
+The update uses the installed key. A newer signed rule version can briefly
+restart the alert service. The previous approved set is restored if attachment
+fails. The standalone archive updates alert rules.
+
+For an application update, extract the new application archive and run
+`sudo ./manage.sh install` from its Kernox directory to reuse the installed key.
+
+## Status and removal
+
+- `kernox-manage status` shows the running rules.
+- `sudo kernox-manage status --signatures` checks stored bundles.
+- `sudo kernox-manage start` starts the service after a reboot.
+- `sudo kernox-manage uninstall` removes the app and keeps local data.
+- `sudo kernox-manage uninstall --purge` also removes installed trust, approved
+  bundles, configuration, and alert history.

@@ -2,17 +2,23 @@
 """Verify alert bundles, load one atomic batch, and keep approved bundles for restart."""
 import argparse
 import fcntl
+import gzip
+import io
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
 MEMBERS = {"manifest": 511, "manifest.sig": 8192, "sensor.bpf.o": 128 * 1024}
 MAX_RULES = 16
+PACKAGE_FILES = {**MEMBERS, "catalog": 2048}
+MAX_ARCHIVE = MAX_RULES * (sum(PACKAGE_FILES.values()) + 8192) + 16384
 IDENTITY = re.compile(r"([A-Za-z0-9._-]{1,63})\t([1-9][0-9]{0,8})\t(telemetry|privilege|behavior|alert)\t([0-9a-f]{64})")
 
 
@@ -39,12 +45,38 @@ def directories(parent, limit=MAX_RULES):
     return sorted(paths)
 
 
+def stage_public_key(source, destination):
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as key:
+        if not stat.S_ISREG(os.fstat(key.fileno()).st_mode):
+            raise ValueError("use a regular public-key export file")
+        data = key.read(65537)
+    if not 0 < len(data) <= 65536:
+        raise ValueError("public-key export must contain at most 65536 bytes")
+
+    with tempfile.TemporaryDirectory(prefix="kernox-public-key-") as home:
+        packets = subprocess.run(
+            ["gpg", "--no-options", "--homedir", home, "--batch", "--no-tty", "--list-packets"],
+            input=data, capture_output=True, check=True, timeout=15,
+            env={**os.environ, "LC_ALL": "C"},
+        ).stdout.splitlines()
+    if b":public key packet:" not in packets or any(line.startswith(b":secret") for line in packets):
+        raise ValueError("use a public-key export only")
+    with destination.open("xb") as key:
+        key.write(data)
+
+
 def snapshot(source, destination):
     directory = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         destination.mkdir(mode=0o700)
-        for name, limit in MEMBERS.items():
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        for name, limit in PACKAGE_FILES.items():
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            except FileNotFoundError:
+                if name == "catalog":
+                    continue
+                raise
             with os.fdopen(fd, "rb") as member:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise ValueError(f"{name} must be a regular file")
@@ -79,8 +111,62 @@ def verified(args, paths):
     return result
 
 
+def stage_archive(source, staged):
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as raw:
+        info = os.fstat(raw.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARCHIVE:
+            raise ValueError("expected a bounded regular rule archive")
+        archive_bytes = raw.read(MAX_ARCHIVE + 1)
+    if len(archive_bytes) > MAX_ARCHIVE:
+        raise ValueError("rule archive exceeds compressed size bounds")
+    with gzip.GzipFile(fileobj=io.BytesIO(archive_bytes)) as compressed:
+        data = compressed.read(MAX_ARCHIVE + 1)
+    if len(data) > MAX_ARCHIVE:
+        raise ValueError("rule archive exceeds extraction bounds")
+
+    # Accept only the release layout and write files ourselves. Never extract tar paths.
+    paths = set()
+    seen = set()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+        for member in archive:
+            name = member.name
+            if name in seen:
+                raise ValueError("duplicate rule archive member")
+            seen.add(name)
+            parts = name.split("/")
+            if name == "bundles" and member.isdir():
+                continue
+            if (len(parts) not in (2, 3) or parts[0] != "bundles" or
+                    not re.fullmatch(r"[1-9][0-9]?", parts[1]) or int(parts[1]) > MAX_RULES):
+                raise ValueError("unexpected rule archive path")
+            target = staged / parts[1]
+            if len(parts) == 2 and member.isdir():
+                target.mkdir(exist_ok=True)
+                paths.add(target)
+            elif (len(parts) == 3 and member.isreg() and parts[2] in PACKAGE_FILES and
+                  0 < member.size <= PACKAGE_FILES[parts[2]]):
+                target.mkdir(exist_ok=True)
+                with archive.extractfile(member) as content, (target / parts[2]).open("xb") as output:
+                    output.write(content.read())
+                    output.flush()
+                    os.fsync(output.fileno())
+                paths.add(target)
+            else:
+                raise ValueError("unexpected rule archive member")
+    if not paths or any(not all((path / name).is_file() for name in MEMBERS) for path in paths):
+        raise ValueError("no complete signed bundles in rule archive")
+    for path in paths:
+        sync_directory(path)
+    return sorted(paths)
+
+
 def stage_source(args, staged):
     staged.mkdir()
+    if args.source.is_symlink():
+        raise ValueError("expected a regular rule archive or bundle directory")
+    if args.source.is_file():
+        return verified(args, stage_archive(args.source, staged))
     manifest = args.source / "manifest"
     sources = [args.source] if manifest.is_file() or manifest.is_symlink() else directories(args.source)
     if not sources:
@@ -121,15 +207,9 @@ def installed(args):
             time.sleep(0.2)
 
 
-def synchronize(args):
-    os.umask(0o077)
-    info = args.state.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-        raise ValueError("sync state directory must be private and owned by the caller")
-
+def sync_batch(args, store, backup):
     with (args.state / "sync.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        store = args.state / "bundles"
         store.mkdir(mode=0o700, exist_ok=True)
         saved_paths = [
             path for batch in directories(store, MAX_RULES + 1) for path in directories(batch)
@@ -137,26 +217,44 @@ def synchronize(args):
         ]
         if len(saved_paths) > MAX_RULES:
             raise ValueError(f"stored set exceeds the {MAX_RULES}-bundle atomic startup limit")
-        wanted = verified(args, saved_paths)
+        saved = verified(args, saved_paths)
+        wanted = saved.copy()
+        replacing = False
         with tempfile.TemporaryDirectory(prefix="sync-", dir=args.state) as scratch:
-            staged = Path(scratch) / "batch"
+            work = Path(scratch)
+            staged = work / "batch"
             if not args.startup:
                 for key, candidate in stage_source(args, staged).items():
                     if key in wanted:
-                        if wanted[key][0] != candidate[0]:
-                            raise ValueError(f"stored rule conflicts with incoming ID or version: {key}")
-                        for member in MEMBERS:
-                            (candidate[1] / member).unlink()
-                        candidate[1].rmdir()
+                        prior, candidate_version = wanted[key], int(candidate[0][0])
+                        same_manifest = (candidate[1] / "manifest").read_bytes() == (prior[1] / "manifest").read_bytes()
+                        if candidate[0] == prior[0] and same_manifest:
+                            shutil.rmtree(candidate[1])
+                        elif args.update and candidate_version > int(prior[0][0]):
+                            wanted[key] = candidate
+                            replacing = True
+                        else:
+                            raise ValueError(f"{key}: changing an installed rule requires a higher signed version and update")
                     else:
                         wanted[key] = candidate
             if len(wanted) > MAX_RULES:
                 raise ValueError(f"stored set would exceed the {MAX_RULES}-bundle atomic startup limit")
 
             active = installed(args)
-            for key, (fields, _) in wanted.items():
+            for key, (fields, _) in (saved if replacing else wanted).items():
                 if key in active and active[key] != fields:
                     raise ValueError(f"running rule conflicts with incoming ID or version: {key}")
+            if replacing:
+                if active.keys() - saved.keys():
+                    raise ValueError("approve or remove manually loaded rules before updating existing rules")
+                write_store(work / "previous", saved)
+                write_store(work / "next", wanted)
+                # Record a complete verified rollback set before replacing the startup store.
+                (work / "previous").rename(backup)
+                sync_directory(args.state)
+                exchange(store, work / "next")
+                sync_directory(args.state)
+                return {key: fields for key, (fields, _) in wanted.items()}
             if len(active.keys() | wanted.keys()) > MAX_RULES:
                 raise ValueError(f"combined running and approved set exceeds the {MAX_RULES}-bundle limit")
             new = [str(path) for key, (_, path) in wanted.items() if key not in active]
@@ -168,14 +266,84 @@ def synchronize(args):
                 sync_directory(store)
             if not new:
                 print("No signed rules needed loading.")
+    return None
+
+
+def write_store(path, packages):
+    path.mkdir(mode=0o700)
+    batch = path / "approved"
+    batch.mkdir(mode=0o700)
+    for index, (_, source) in enumerate(packages.values()):
+        snapshot(source, batch / str(index))
+    sync_directory(batch)
+    sync_directory(path)
+
+
+def exchange(left, right):
+    subprocess.run(["mv", "-T", "--exchange", "--no-copy", "--", left, right], check=True)
+
+
+def restart_service():
+    subprocess.run(["systemctl", "restart", "kernox.service"], check=True)
+
+
+def discard_backup(backup):
+    # Unlink the recovery path atomically so a crash during cleanup cannot expose a partial backup.
+    with tempfile.TemporaryDirectory(prefix="sync-", dir=backup.parent) as scratch:
+        backup.rename(Path(scratch) / "retired")
+        sync_directory(backup.parent)
+
+
+def restore_store(args, store, backup):
+    with (args.state / "sync.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix="sync-", dir=args.state) as scratch:
+            restored = Path(scratch) / "restored"
+            shutil.copytree(backup, restored, copy_function=os.link)
+            exchange(store, restored)
+            sync_directory(args.state)
+    restart_service()
+    discard_backup(backup)
+
+
+def synchronize(args):
+    os.umask(0o077)
+    info = args.state.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("sync state directory must be private and owned by the caller")
+    store = args.state / "bundles"
+    backup = args.state / "bundles.rollback"
+    if args.startup:
+        sync_batch(args, store, backup)
+        return
+    with (args.state / "update.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if backup.exists():
+            restore_store(args, store, backup)
+            print("Restored the approved rules from an interrupted update.")
+        try:
+            expected = sync_batch(args, store, backup)
+            if expected is None:
+                return
+            restart_service()
+            if installed(args) != expected:
+                raise ValueError("Kernox did not attach the expected rule set")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if backup.exists():
+                restore_store(args, store, backup)
+                print("Update failed. Restored the previous approved rules.", file=sys.stderr)
+            raise
+        discard_backup(backup)
+        print(f"Updated approved rules and restarted Kernox ({len(expected)} attached).")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, nargs="?", help="one signed bundle or a directory of signed bundles")
+    parser.add_argument("source", type=Path, nargs="?", help="signed rule archive, bundle, or bundle directory")
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--startup", action="store_true")
     operation.add_argument("--check", action="store_true", help="verify bundles and list their identity without loading")
+    operation.add_argument("--update", action="store_true", help="also replace older approved versions")
     parser.add_argument("--kernox", default="/usr/local/bin/kernox")
     parser.add_argument("--keyring", default="/etc/kernox/maintainers.gpg")
     parser.add_argument("--state", type=Path, default=Path("/var/lib/kernox"))
@@ -190,9 +358,9 @@ def main():
         else:
             synchronize(args)
     except subprocess.CalledProcessError as error:
-        print(error.stderr.strip() or "Kernox command failed", file=sys.stderr)
+        print((error.stderr or "").strip() or "Kernox command failed", file=sys.stderr)
         return 1
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, EOFError, tarfile.TarError, subprocess.TimeoutExpired) as error:
         print(f"Signed sync failed: {error}", file=sys.stderr)
         return 1
     return 0

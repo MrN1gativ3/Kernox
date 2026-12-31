@@ -19,6 +19,7 @@
 #include "daemon.h"
 #include "report.h"
 #include "sensor.h"
+#include "prevention_allowlist.h"
 #include "web_shell_history.h"
 
 enum { REQUEST_DASHBOARD = 1, REQUEST_LOAD, REQUEST_EVENTS, REQUEST_SNAPSHOT,
@@ -82,6 +83,7 @@ struct daemon_state {
 };
 
 static struct daemon_state state;
+static int system_dashboard;
 static volatile sig_atomic_t stopping;
 static int history_fd = -1;
 static int history_dirty;
@@ -481,7 +483,7 @@ rollback:
 static void list_rules(FILE *out)
 {
     if (!state.count)
-        fputs("No verified rules loaded.\n", out);
+        fputs("No verified eBPF rules loaded.\n", out);
     for (size_t i = 0; i < state.count; ++i) {
         const struct active *active = &state.active[i];
         fprintf(out, "%s  ·  %s  ·  %s\n", active->detection.id,
@@ -502,6 +504,17 @@ static void list_rules(FILE *out)
         fprintf(out, "  Alerts retained: %zu\n", hits);
         if (active->read_failed)
             fputs("  Coverage: Event read failed\n", out);
+    }
+    if (system_dashboard) {
+        for (size_t i = 0; i < sizeof(prevention_ids) / sizeof(*prevention_ids); ++i) {
+            const char *id = prevention_ids[i];
+            char path[128];
+            struct stat info;
+            snprintf(path, sizeof(path), PREVENTION_CONFIG "/prevention/%s", id);
+            if (prevention_authorized(PREVENTION_CONFIG, id) &&
+                !lstat(path, &info) && S_ISDIR(info.st_mode) && !info.st_uid && !(info.st_mode & 022))
+                fprintf(out, "prevention\t%s\n", id);
+        }
     }
     if (state.last_gap[0])
         fprintf(out, "Last rule operation failure: %s\n", state.last_gap);
@@ -662,6 +675,7 @@ static int run_daemon(const char *directory, const char *key_path, const char *d
                       const char *alert_directory)
 {
     int status = 1;
+    system_dashboard = !strcmp(dashboard_path, "/run/kernox/dashboard");
     int dirfd = open_directory(directory, 077);
     int dashboard_fd = open_directory(dashboard_path, 027);
     struct pollfd listeners[] = {

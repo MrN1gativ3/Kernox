@@ -13,7 +13,7 @@
 | [Copy Fail, CVE-2026-31431](https://access.redhat.com/security/vulnerabilities/RHSB-2026-002) | Kernel AEAD through `AF_ALG` | Scoped prevention candidate. Legitimate `AF_ALG` use can produce the same policy audit. |
 | [Dirty Frag, CVE-2026-43284 and CVE-2026-43500](CVE-2026-43284/README.md) | IPsec ESP and RxRPC | Separate signed boot policies restrict the affected modules. No verified CVE-specific runtime signal. |
 | [Fragnesia, CVE-2026-46300](CVE-2026-43284/README.md) | IPsec ESP | Covered by the optional ESP boot policy. No verified CVE-specific runtime signal. |
-| [Dirty Wrap, CVE-2026-145930](https://access.redhat.com/security/vulnerabilities/RHSB-2026-024) | Software kTLS | Scoped kTLS setup block and a separate privilege-correlation alert. The alert reports a possible escalation. Neither establishes CVE attribution. |
+| [Dirty Wrap, CVE-2026-145930](https://access.redhat.com/security/vulnerabilities/RHSB-2026-024) | Software kTLS | Alert-only kTLS privilege correlation. The alert reports a possible escalation. CVE attribution remains unverified. |
 
 Select scopes based on a workload's actual kernel interfaces. Ordinary TCP,
 userspace TLS, and the presence of a network manager are insufficient to
@@ -24,6 +24,7 @@ Run `kernox-exposure` to see the package results as JSON lines. To use the sourc
 
 The available virtualization inventory cannot distinguish guest-to-host exploitation from legitimate operations. There is no virtualization runtime alert in this catalog.
 
-[Vendor journal diagnostics](vendor-diagnostics.md) accepts reviewed signed exact-match rules. There are no verified production rules in this catalog yet.
+[eBPF kernel fault signatures](ebpf-fault-signatures.md) describes the five
+kernel fault alerts tested on Fedora.
 
 See [signed eBPF alert rules](ebpf-alerts.md) to add an observation and correlation rule without changing the daemon.

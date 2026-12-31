@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "sensor.h"
+#include "fault_signature.h"
 
 enum { MAX_HOOKS = 8 };
 
@@ -58,6 +59,9 @@ const char *sensor_start(struct sensor **out, const struct package *package,
     bpf_object__for_each_program(program, sensor->object) {
         const char *section = bpf_program__section_name(program);
         if (detection->generic_alert) {
+            if (detection->fault_alert &&
+                (hook_count || strcmp(section, "tracepoint/exceptions/page_fault_kernel")))
+                goto fail;
             int tracepoint = bpf_program__type(program) == BPF_PROG_TYPE_TRACEPOINT &&
                              !strncmp(section, "tracepoint/", 11);
             int tracing = bpf_program__type(program) == BPF_PROG_TYPE_TRACING &&
@@ -100,6 +104,29 @@ const char *sensor_start(struct sensor **out, const struct package *package,
         bpf_map__key_size(counters) != sizeof(uint32_t) ||
         bpf_map__value_size(counters) != 2 * sizeof(uint64_t))
         goto fail;
+
+    if (detection->fault_alert) {
+#if defined(__x86_64__)
+        struct fault_signature signature;
+        size_t size = 0;
+        const void *initial = settings ? bpf_map__initial_value(settings, &size) : NULL;
+        failure = "invalid signed page fault signature settings";
+        if (!initial || size != sizeof(signature))
+            goto fail;
+        memcpy(&signature, initial, sizeof(signature));
+        FILE *symbols = fopen("/proc/kallsyms", "re");
+        failure = "kernel fault signature symbols unavailable or incomplete";
+        if (!symbols)
+            goto fail;
+        int resolved = fault_resolve(symbols, &signature);
+        fclose(symbols);
+        if (resolved || bpf_map__set_initial_value(settings, &signature, sizeof(signature)))
+            goto fail;
+#else
+        failure = "kernel fault signatures require x86-64";
+        goto fail;
+#endif
+    }
 
     failure = "BPF load failed";
     int error = bpf_object__load(sensor->object);

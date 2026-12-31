@@ -13,6 +13,7 @@
 #include "report.h"
 #include "daemon.h"
 #include "package.h"
+#include "version.h"
 
 static void print_json_string(const char *value)
 {
@@ -173,7 +174,7 @@ static void usage(FILE *out)
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--version")) {
-        puts("Kernox v0.1.0");
+        puts("Kernox " KERNOX_VERSION);
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {

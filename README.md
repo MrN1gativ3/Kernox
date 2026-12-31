@@ -4,103 +4,123 @@
 
 <p align="center"><strong>Runtime protection. Beyond patching.</strong></p>
 
-Kernox is a Linux eBPF monitor with a local desktop dashboard. It
-ships one signed detection rule and restores it on restart after approval.
+Kernox is a Linux eBPF monitor with a local desktop dashboard. It loads signed
+rules for kernel alerts and supports optional, workload-scoped prevention.
 
-[Install](#install) · [Build](#build-from-source) · [Create a detection](#create-a-detection) ·
-[Package a release](#package-a-release) · [Update](#update) · [Uninstall](#uninstall) ·
+`build.sh` builds and packages Kernox. `manage.sh` installs it. After installation,
+`kernox-manage` handles rule updates, status, and removal from any directory.
+
+[Install](#install) · [Update](#update) · [Build](#build-from-source) ·
+[Package a release](#package-a-release) · [Uninstall](#uninstall) ·
 [Architecture](#architecture) · [Contributing](CONTRIBUTING.md)
 
 ## Install
 
-### Install from a release
-
-1. Download the prebuilt Kernox archive for your architecture from the published candidate's **Assets** on [GitHub Releases](https://github.com/MrN1gativ3/Kernox/releases). Extract it. The archive contains the installer and signed alert bundles.
-2. Obtain the maintainer's **public verification key** and confirm its full fingerprint through a trusted channel.
-3. From the extracted directory, install and open Kernox.
+Download the **application archive** for your Fedora version and CPU architecture
+and its `-SHA256SUMS` file from the [official GitHub release](https://github.com/MrN1gativ3/Kernox/releases).
+Check the archive against the published checksum from your download directory.
 
 ```sh
-sudo ./install.sh /path/to/verified-public.gpg
-kernox-dashboard
+sha256sum --check --ignore-missing kernox-VERSION-ARCH-SHA256SUMS
 ```
 
-Kernox starts the service and verifies and loads the adjacent `bundles/` directory. In **Rules**, look for an **Enabled** alert rule. The release installer keeps the service disabled at boot. The current release archive contains the alert bundle. Optional prevention uses the source workflow below.
-
-### Build and install from a clone
-
-Build as a regular user using the [Fedora build requirements](packaging/README.md#fedora-build-requirements). To use publisher-signed rules, check out the matching release tag and point the installer at `bundles/` from that extracted release.
+Once the application archive shows **OK**, extract it and run this from the
+`Kernox` directory.
 
 ```sh
-./build.sh && sudo ./install.sh --bundles /path/to/extracted/Kernox/bundles /path/to/verified-public.gpg
-kernox-dashboard
+sudo ./manage.sh install
 ```
 
-For locally signed rules in `bundle-output/signatures`, omit the `--bundles` argument. After the first install, you can also omit the public key path. Use the maintainer's signed bundles or sign your own on a trusted signing machine.
+The archive includes prebuilt binaries and the public verification material.
+The installer verifies and loads the bundled rules, starts Kernox, and adds the
+dashboard to the app menu. Open **Kernox** and check **Alert rules** for
+**Enabled**. Kernox remains disabled at boot. [Runtime requirements](packaging/release-install.md)
 
-### Install both alerting and prevention
+A unified application archive also includes signed prevention profiles.
+In **Prevention rules**, review the workload scope before enabling blocking.
+The system prompts for administrator authentication. **Attached** confirms the
+hooks are active for that cgroup. [Scope and validation guide](detections/scoped-prevention.md)
 
-Use a source checkout built with `./build.sh --prevention`. Put the signed alert bundles in `bundle-output/signatures` and the signed prevention bundle in `bundle-output/prevention`. The installer finds both there.
-
-```sh
-sudo ./install.sh --with-prevention /path/to/verified-public.gpg
-```
-
-On an existing installation, omit the public key path. Kernox verifies both bundle types. Prevention uses its existing keyring if configured. Otherwise this explicit install authorizes the verified alert key for prevention as well.
-
-In **Rules → Dirty Wrap · Prevention bundle**, select **Enable blocking**. **Attached** confirms the kernel hook is active. Blocking applies only to workloads in the configured scope. Use **Disable blocking** before replacing an active prevention bundle. [Scope and benign validation guide](detections/CVE-2026-145930/enforcement/prevention.md)
-
-## Build from source
-
-Install the [Fedora build requirements](packaging/README.md#fedora-build-requirements) once. Run `./build.sh` to compile the engine, dashboard, and sensors. Use `./build.sh --prevention` to include prevention support. Build products go to `build/`.
-
-## Create a detection
-
-Put the rule's source under `detections/` and use the [signed eBPF alert rule guide](detections/ebpf-alerts.md) to compile, package, and sign it with your authorized key. Give the detection a stable ID, describe what it observes, and test benign look-alikes before claiming CVE coverage.
-
-For the built-in alert bundle, run `./bundle.sh --sign "$SIGNER_FINGERPRINT" "$PUBLIC_KEYRING"`. Add `--prevention` before `--sign` for the optional prevention bundle. Running `./bundle.sh` by itself prepares an unsigned bundle. Successful rebuilds archive the previous output under `bundle-archive/`.
-
-## Package a release
-
-The installer is the provided `install.sh` script. The [release packaging command](packaging/README.md#package-a-release) assembles it with the prebuilt application and verified alert bundles into one archive for release assets.
+Each dashboard rule has a numeric ID above its title. Alerts show the same
+number as the rule that fired. Hover over the ID to see the signed name used
+by the CLI. The [rule catalog](detections/rule_catalog.h) records the built-in numbers.
 
 ## Update
 
-### Check and load signed rules
+**Rules only.** Download the separate `*-rules.tar.gz` asset, check it with the
+release's `-SHA256SUMS` file, and pass the archive directly to the installed updater.
 
-Use `update.sh` from the checkout or extracted release.
+```sh
+sudo kernox-manage update ~/Downloads/kernox-VERSION-ARCH-rules.tar.gz
+```
 
-| Input | Command |
-| --- | --- |
-| Check a signed bundle without loading it | `sudo ./update.sh --check /path/to/signed-bundle` |
-| The release's `bundles/` or the checkout's `bundle-output/signatures` | `sudo ./update.sh` |
-| One extracted signed bundle | `sudo ./update.sh /path/to/signed-bundle` |
-| A directory containing signed bundles | `sudo ./update.sh /path/to/signed-bundles` |
+Kernox verifies the rules against the installed public key. New rule IDs load
+while the daemon is running. A higher signed version of an approved rule
+restarts the alert service briefly. If the new set fails to attach, the
+updater restores the previous set. Replacements require a higher manifest
+version. This asset updates alerts, while scoped prevention uses the
+[separate approval flow](detections/scoped-prevention.md).
 
-With `--check`, Kernox verifies signatures and object digests using the
-installed keyring. It prints rule IDs, versions, and modes. This works with
-the service stopped and does not verify kernel attachment.
+**Application.** Check and extract the new application archive and run
+`sudo ./manage.sh install` from its `Kernox` directory. The installer reuses
+the trusted key and applies the bundled signed rules.
 
-To load rules, start the service. Kernox loads approved bundles without a service
-restart, and saves them for future restarts. It skips identical copies and
-rejects conflicting versions or digests for an existing rule ID. The approved
-set supports up to 16 bundles.
+## Build from source
 
-### Update the application
+Install the [Fedora build requirements](packaging/README.md#fedora-build-requirements),
+then build as a regular user.
 
-From a fresh prebuilt release, run `sudo ./install.sh`. From source, rebuild
-first with `./build.sh`, then run `sudo ./install.sh`. The installer reuses the
-trusted keyring, restarts the service, and restores the approved rules.
+```sh
+./build.sh
+```
+
+To install a source build with publisher-signed rules, pass the rule archive
+from the matching release to the installer.
+
+```sh
+sudo ./manage.sh install --bundles /path/to/kernox-VERSION-ARCH-rules.tar.gz /path/to/verified-public.gpg
+```
+
+For locally signed rules, the installer discovers `bundle-output/signatures/`
+or `bundle-output/unified/` in the checkout.
+
+## Create a detection
+
+Place rule source under `detections/`. Use the
+[signed eBPF alert rule guide](detections/ebpf-alerts.md) to define its stable ID,
+observed evidence, and possible interpretation. Test benign look-alikes before
+claiming CVE coverage. When a rule changes, increment its manifest version
+before signing.
+
+## Package a release
+
+Set the release version in [src/version.h](src/version.h). On the signing
+machine, set `SIGNER_FINGERPRINT` and `PUBLIC_KEYRING`, then run the release script.
+
+```sh
+./release.sh
+```
+
+The script builds and tests Kernox before signing and packaging. Use
+`./release.sh --with-prevention` for a unified release with opt-in prevention.
+
+Upload the **application archive**, **rule archive**, and **SHA-256 checksum file**
+from `release-staging/` to the same GitHub release. The rule archive serves
+existing installations.
+[Maintainer packaging guide](packaging/README.md#package-a-release)
 
 ## Check status
 
 ```sh
-systemctl status kernox.service
-kernox rules /run/kernox/dashboard
-kernox events /run/kernox/dashboard
+kernox-manage status
+sudo kernox-manage status --signatures
 ```
 
-If the service is stopped after a reboot, start it with
-`sudo systemctl start kernox.service`. For startup or attachment errors, see
+The signature view verifies the approved alert-only bundles and the
+allowlisted prevention bundles separately. The prevention service state
+indicates whether blocking is active. Use `kernox-manage status --events`
+for recent events. If the service is stopped
+after a reboot, run `sudo kernox-manage start`. For startup or attachment errors, see
 `sudo journalctl -u kernox.service -n 50`. If the dashboard is disconnected,
 check that the service is running and that your current session belongs to
 the group selected at install. The installer uses the invoking account’s
@@ -108,14 +128,37 @@ primary group for dashboard access.
 
 ## Uninstall
 
-Run `sudo ./uninstall.sh` to remove the application and panel integration.
+Run `sudo kernox-manage uninstall` to remove the application and panel integration.
 This keeps the installed trust settings, bundles, and saved alert history.
 
-For a clean reinstall, run `sudo ./uninstall.sh --purge`. This also deletes
+For a clean reinstall, run `sudo kernox-manage uninstall --purge`. This also deletes
 the installed public keyrings, approved alert bundles, prevention bundle,
 configuration, and alert history. Move workloads out of the prevention
 cgroup before purging so it can be removed. Files in your source checkout
 or downloads and entries in the system journal remain available.
+
+## Run the passive network sensor
+
+From a source build, run a 10-second capture on one Ethernet or loopback
+interface. Replace `lo` with the interface you want to inspect.
+
+```sh
+sudo ./build/kernox-network lo 10
+```
+
+After installing, use `sudo kernox-network lo 10`. The optional duration
+defaults to 5 seconds. Use an account with kernel BPF and packet-socket
+permissions. The sensor runs on demand alongside the Kernox daemon and
+prints one JSON summary. It counts inbound IPv4 and IPv6 TCP and UDP
+packets, all IPv4 packets with IP header options, and the subset of those
+that declare TCP.
+
+The sensor keeps counters in the kernel and discards its private packet
+copies. It changes no traffic and stores no payloads or addresses. Counters
+describe packets visible at the interface, including input later rejected
+by the network stack. IPv6 extension headers and more than two VLAN tags
+are classified as other. IPv4 header options can occur in legitimate
+traffic, so this is telemetry with no CVE verdict or dashboard alert.
 
 ## What Kernox monitors
 
@@ -129,16 +172,13 @@ or downloads and entries in the system journal remain available.
   packages against vendor advisories. The standalone integrity check compares
   a file with a trusted digest, for example `kernox integrity --sha256 "$trusted_digest" /path/to/file`.
   Both checks are separate from runtime CVE coverage.
-- **Vendor diagnostics.** A separate tool matches signed rules against local
-  journal records and reports findings on the CLI.
-  [Vendor diagnostic guide](detections/vendor-diagnostics.md)
 
 ## Architecture
 
 ```text
 Signed bundle                 Installed maintainer public keyring
       |                                      |
-      +--------> update.sh / kernox-sync <----+
+      +--------> manage.sh load / kernox-sync <-----+
                           |
                    Local admin socket
                           |
@@ -183,7 +223,7 @@ Kernox is designed for one person administering their own Linux host. The
 owner can inspect a signed bundle, apply it locally, and see what the running
 daemon actually loaded. The dashboard and alerts stay on that machine.
 
-The catalog records the test status and limits of the shipped rule. The
+The catalog records the test status and limits of the shipped rules. The
 upgraded daemon rejects retired review bundles, and the installer skips them
 when it restores approved rules.
 
@@ -198,7 +238,9 @@ and the [packaging guide](packaging/README.md) for maintainer builds.
 ## Test and contribute
 
 ```sh
-make -j4 test dashboard-test
+./build.sh test
 ```
 
+To check all 12 rules from a unified release, use the
+[Fedora VM acceptance test](tests/release-vm.md).
 See [CONTRIBUTING.md](CONTRIBUTING.md) for what to include with a change.

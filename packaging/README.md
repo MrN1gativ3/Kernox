@@ -7,49 +7,41 @@ sudo dnf install gcc make clang libbpf-devel openssl-devel pkgconf-pkg-config \
     kernel-headers glibc-devel glib2-devel gnupg2 diffutils python3 gtk4-devel
 ```
 
-Install `systemd-devel` as well when building optional prevention.
-
-## Build and sign
-
-Use [build.sh](../build.sh) to compile the daemon, dashboard, and eBPF object.
-Use [bundle.sh](../bundle.sh) to assemble a bundle under `bundle-output/`.
-
-On the signing machine, a maintainer can prepare a signed, verified bundle:
-
-```sh
-./build.sh
-./bundle.sh --sign "$SIGNER_FINGERPRINT" "$PUBLIC_KEYRING"
-```
+Install `systemd-devel` as well when building optional prevention. Build on a
+Fedora version and CPU architecture compatible with your release targets.
+Build and test as a regular user with `./build.sh` and `./build.sh test`.
 
 ## Package a release
 
-Run from the built checkout with `PUBLIC_KEYRING` set to the verified public
-export. The release builder verifies the signed alert bundles and assembles
-the install script and compiled application:
+Set `SIGNER_FINGERPRINT` to the full fingerprint of the signing key and
+`PUBLIC_KEYRING` to its verified public export. Set the release version in
+[`src/version.h`](../src/version.h), then run this on the signing machine.
 
 ```sh
-mkdir -p release-staging
-python3 -B tools/kernox-release "$PUBLIC_KEYRING" bundle-output/signatures \
-  "release-staging/Kernox-$(build/kernox --version | cut -d ' ' -f 2)-beta-$(uname -m).tar.gz"
+./release.sh
 ```
 
-The release includes one alert-only rule for kTLS privilege correlation.
-A match describes a possible privilege escalation and requires investigation.
+The script builds and tests Kernox, signs and verifies the alert bundles, and
+writes three assets to `release-staging/`. Upload all three from the same build.
+To package bundles that have already been signed, use
+`./build.sh release "$PUBLIC_KEYRING"`.
 
-The archive excludes verification keys, signing material, and test files.
-Distribute the public verification key through the official Kernox channel
-and provide a trusted way to confirm its fingerprint. Keep the private key
-on the signing machine. The script never publishes an archive.
+- `kernox-VERSION-ARCH.tar.gz` contains prebuilt Kernox, the installer, and
+  the signed rules and public key.
+- `kernox-VERSION-ARCH-rules.tar.gz` contains those signed alert rules for
+  `kernox-manage update`.
+- `kernox-VERSION-ARCH-SHA256SUMS` lists the SHA-256 of both archives. Make it
+  available from a trusted release channel.
 
-Build and verify the optional prevention bundle on the signing machine:
+Use `./release.sh --with-prevention` to build a release with alert rules and
+scoped prevention profiles covered by a single catalog signature. The
+application archive includes the prevention profiles. The standalone update
+asset remains alert-only.
+See the [scoped prevention guide](../detections/scoped-prevention.md) for
+approval and validation.
 
-```sh
-./build.sh --prevention
-./bundle.sh --prevention --sign "$SIGNER_FINGERPRINT" "$PUBLIC_KEYRING"
-```
-
-The current outputs are `bundle-output/signatures` and
-`bundle-output/prevention`. A successful rebuild archives the previous
-output under `bundle-archive/`. You can use one PGP signing key for both
-bundles by explicitly approving its public key for both purposes.
-See the [prevention guide](../detections/CVE-2026-145930/enforcement/prevention.md).
+Increase the manifest version when a rule changes so installed Kernox can
+replace it. Before publishing, test the application archive and rule asset on
+a Fedora VM representative of your targets. Keep the private signing key on the
+signing machine. The packaged installer reuses existing host trust during an
+upgrade, so a signer rotation requires a separate trust update.
