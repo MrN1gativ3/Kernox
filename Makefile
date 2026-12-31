@@ -53,6 +53,13 @@ build/%.fault-test: tests/fault_signature.c detections/%/fault.h src/fault_signa
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc -include detections/$*/fault.h \
 		tests/fault_signature.c src/fault_signature.c $(LDFLAGS) -o $@
 
+.PHONY: fault-signature-profile-test
+fault-signature-profile-test: $(FAULT_TESTS)
+	@set -e; for test in $(FAULT_TESTS); do \
+		"$$test"; rule=$${test#build/}; \
+		printf 'PASS %s matcher accepted the positive and rejected near misses\n' "$${rule%.fault-test}"; \
+	done
+
 build/%.fault.bpf.o: detections/fault_probe.bpf.c detections/%/fault.h src/fault_signature.h src/alert_event.h src/process_context.bpf.h src/process_context.h | build
 	$(CLANG) -target bpf -O2 -g $(WARNINGS) $(BPF_INCLUDES) $(BPF_REPRO_FLAGS) -Isrc \
 		-include detections/$*/fault.h -c $< -o $@
@@ -68,13 +75,12 @@ build/kernox-test: $(DAEMON_SOURCES) $(DAEMON_HEADERS) tests/sensor_stub.c | bui
 		$(shell $(PKG_CONFIG) --cflags libcrypto) $(DAEMON_SOURCES) tests/sensor_stub.c $(LDFLAGS) \
 		$(shell $(PKG_CONFIG) --libs libcrypto) -o $@
 
-test: all build/filter-test build/loopback-test build/kernox-test build/alert-fixture.bpf.o build/network-test build/fault-signature-test $(FAULT_TESTS) fault-signatures
+test: all build/filter-test build/loopback-test build/kernox-test build/alert-fixture.bpf.o build/network-test build/fault-signature-test fault-signature-profile-test fault-signatures
 	sh tests/uninstall.sh
 	python3 -B tests/exposure.py
 	python3 -B tests/module_policy.py
 	./build/filter-test
 	./build/fault-signature-test
-	set -e; for test in $(FAULT_TESTS); do "$$test"; done
 	./build/network-test
 	sh tests/cli.sh ./build/kernox
 	sh tests/integrity.sh ./build/kernox
@@ -150,7 +156,8 @@ package-rxrpc-prevention:
 build/alert-fixture.bpf.o: tests/alert_fixture.bpf.c src/alert_event.h | build
 	$(CLANG) -target bpf -O2 -g $(WARNINGS) $(BPF_INCLUDES) $(BPF_REPRO_FLAGS) -Isrc -c $< -o $@
 
-.PHONY: cve-test
-cve-test: all build/kernox-test build/filter-test
+.PHONY: cve-test cve-preview
+cve-preview: dashboard
+cve-test cve-preview: all build/kernox-test build/filter-test fault-signature-profile-test fault-signatures
 	./build/filter-test
-	sh tests/daemon.sh ./build/kernox-test build/ktls.bpf.o cves
+	sh tests/daemon.sh ./build/kernox-test build/ktls.bpf.o cves $(filter cve-preview,$@)

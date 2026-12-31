@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the 12 rules in an extracted, installed unified release on a Fedora VM."""
+"""Check the 12 signed Kernox rules in a Fedora VM or an explicitly selected host."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -34,6 +34,12 @@ PREVENTION = {
 LOOK_ALIKES = {
     "libvirt-ro-deny": ("libvirt-rw", "other-ro"),
     "tcp-filter-deny": ("udp-filter",),
+}
+HOST_MODULES = {
+    "afalg-deny": ("af_alg",),
+    "l2cap-deny": ("bluetooth",),
+    "pppoe-deny": ("pppox", "pppoe"),
+    "tun-deny": ("tun",),
 }
 LIBVIRT = {
     "libvirt-ro": "/run/libvirt/kernox-test-sock-ro",
@@ -107,6 +113,8 @@ def exercise(operation):
     elif operation in ("tcp4-filter", "tcp6-filter", "udp-filter"):
         socket_filter(operation)
     elif operation in ("tun", "tap"):
+        # Keep temporary interfaces invisible to the host's network services.
+        os.unshare(os.CLONE_NEWNET)
         flags = (1 if operation == "tun" else 2) | 0x1000  # IFF_TUN/TAP | IFF_NO_PI
         # Linux x86-64 struct ifreq and TUNSETIFF. Closing the fd removes the test interface.
         with open("/dev/net/tun", "rb+", buffering=0) as device:
@@ -245,7 +253,7 @@ def check_alerts(kernox, packages, report):
 
 @contextmanager
 def mock_libvirt(report):
-    # Hide real runtime sockets in this VM-only mount namespace.
+    # Hide real runtime sockets inside the test process's mount namespace.
     if Path("/var/run").resolve() != Path("/run"):
         raise RuntimeError("legacy libvirt test requires /var/run to resolve to /run")
     view = report / "mock-run"
@@ -315,24 +323,34 @@ def check_prevention(guard, rule, package, report):
         scope.rmdir()
     if unavailable:
         raise BaselineUnavailable("; ".join(unavailable))
+    return len(decisions)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("release", type=Path, help="extracted Kernox directory from a unified release")
+    parser.add_argument("--host", action="store_true", help="run on the host using already available kernel features")
+    parser.add_argument("release", type=Path, help="extracted unified release or checkout with signed unified bundles")
     args = parser.parse_args()
-    if os.geteuid() != 0 or platform.machine() != "x86_64" or subprocess.run(
+    if os.geteuid() != 0 or platform.machine() != "x86_64":
+        sys.exit("Run with sudo on x86-64 Linux.")
+    if not args.host and subprocess.run(
         ["systemd-detect-virt", "--vm", "--quiet"], check=False,
     ).returncode:
-        sys.exit("Run with sudo in a disposable x86-64 Fedora VM.")
+        sys.exit("Use a disposable VM or pass --host to run the scoped test on this machine.")
     if not KEYRING.is_file() or not (CGROUPS / "cgroup.controllers").is_file():
-        sys.exit("Install the unified release in the VM first and use cgroup v2.")
+        sys.exit("Install the unified release first and use cgroup v2.")
     release = args.release.resolve(strict=True)
     if release.is_relative_to("/run"):
-        sys.exit("Extract the release outside /run.")
+        sys.exit("Use a release or checkout outside /run.")
     kernox = release / "build/kernox"
     guard = release / "build/kernox-ktls-guard"
-    if not guard.is_file() or not (release / "prevention-bundles").is_dir():
+    alerts_dir, prevention_dir = release / "bundles", release / "prevention-bundles"
+    if not alerts_dir.exists() and not prevention_dir.exists():
+        unified = release / "bundle-output" / "unified"
+        alerts_dir, prevention_dir = unified / "alerts", unified / "prevention"
+    if not all(directory.is_dir() for directory in (alerts_dir, prevention_dir)) or not (
+        os.access(kernox, os.X_OK) and os.access(guard, os.X_OK)
+    ):
         sys.exit("Use a unified release built with release.sh --with-prevention.")
 
     def interrupt(_signal, _frame):
@@ -342,9 +360,10 @@ def main():
     os.umask(0o077)
     report = Path(tempfile.mkdtemp(prefix="kernox-vm-", dir="/tmp"))
     print(f"Test report: {report}", flush=True)
-    (report / "environment.txt").write_text(f"{command(kernox, '--version')}Kernel {os.uname().release}\n")
+    mode = "host" if args.host else "vm"
+    (report / "environment.txt").write_text(f"{command(kernox, '--version')}Kernel {os.uname().release}\nMode {mode}\n")
     results = {}
-    alerts = select_packages(release / "bundles", (kernox, "verify-package", KEYRING), ALERTS, report)
+    alerts = select_packages(alerts_dir, (kernox, "verify-package", KEYRING), ALERTS, report)
     try:
         failed = check_alerts(kernox, alerts, report)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -353,22 +372,27 @@ def main():
         results[rule] = f"FAIL {failed[rule]}" if rule in failed else "PASS attached, benign loopback quiet"
 
     prevention = select_packages(
-        release / "prevention-bundles", (guard, "--verify-package", KEYRING), PREVENTION, report,
+        prevention_dir, (guard, "--verify-package", KEYRING), PREVENTION, report,
     )
     for rule in PREVENTION:
         try:
             if rule not in prevention:
                 raise RuntimeError("rule not verified")
+            if args.host:
+                missing = [module for module in HOST_MODULES.get(rule, ())
+                           if not (Path("/sys/module") / module).is_dir()]
+                if missing:
+                    raise BaselineUnavailable(f"kernel features unavailable on host: {', '.join(missing)}")
             with ExitStack() as environment:
                 if rule == "libvirt-ro-deny":
                     environment.enter_context(mock_libvirt(report))
-                check_prevention(guard, rule, prevention[rule], report)
+                denies = check_prevention(guard, rule, prevention[rule], report)
         except BaselineUnavailable as error:
             results[rule] = f"BLOCKED baseline not available: {error}"
         except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             results[rule] = f"FAIL {error}"
         else:
-            results[rule] = "PASS allowed outside, denied inside, controls allowed, rollback verified"
+            results[rule] = f"PASS {denies} audited denies, out-of-scope and benign controls allowed, rollback verified"
 
     summary = "\n".join(f"{rule}: {result}" for rule, result in results.items()) + "\n"
     (report / "results.txt").write_text(summary)
@@ -385,4 +409,4 @@ if __name__ == "__main__":
         except KeyboardInterrupt:
             sys.exit(130)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            sys.exit(f"VM test could not finish: {error}")
+            sys.exit(f"Rule test could not finish: {error}")

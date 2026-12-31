@@ -44,7 +44,6 @@ struct dashboard_ui {
 static const char css[] =
     "window.kernox { background: #141817; color: #eaf0ed; font-family: Sans; font-size: 15px; border-radius: 0; }"
     "window.kernox decoration { border-radius: 0; }"
-    ".brandmark { background: #e4efea; border-radius: 0; padding: 5px; }"
     ".brand { font-size: 17px; font-weight: 700; letter-spacing: 2px; }"
     ".muted { color: #aeb8bf; }"
     ".caption { color: #aeb8bf; font-size: 14px; }"
@@ -1123,7 +1122,7 @@ static void activate(GtkApplication *app, gpointer user_data)
         return;
     }
     GtkWidget *window = gtk_application_window_new(app);
-    const char *title = ui->isolated ? "Kernox — Isolated live test" : "Kernox";
+    const char *title = ui->isolated ? "Kernox — Isolated test" : "Kernox";
     gtk_window_set_title(GTK_WINDOW(window), title);
     gtk_window_set_default_size(GTK_WINDOW(window), 700, 475);
     gtk_widget_set_size_request(window, 440, 380);
@@ -1144,14 +1143,13 @@ static void activate(GtkApplication *app, gpointer user_data)
 #endif
 
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_resource_at_scale(LOGO, 22, 22, TRUE, NULL);
+    g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_resource_at_scale(LOGO, 32, 32, TRUE, NULL);
 #if GTK_MAJOR_VERSION >= 4
     g_autoptr(GdkTexture) texture = image ? gdk_texture_new_for_pixbuf(image) : NULL;
     GtkWidget *mark = gtk_image_new_from_paintable(texture ? GDK_PAINTABLE(texture) : NULL);
 #else
     GtkWidget *mark = gtk_image_new_from_pixbuf(image);
 #endif
-    style(mark, "brandmark");
     append(header, mark, FALSE);
     GtkWidget *brand = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
     append(brand, label("KERNOX", "brand"), FALSE);
@@ -1258,7 +1256,7 @@ static void activate(GtkApplication *app, gpointer user_data)
 #endif
     g_object_unref(provider);
     render_detail(ui, NULL);
-    gtk_stack_set_visible_child_name(GTK_STACK(ui->views), ui->isolated ? "alert-rules" : "alerts");
+    gtk_stack_set_visible_child_name(GTK_STACK(ui->views), "alerts");
     render_status(ui);
     ui->timer = g_timeout_add_seconds(2, tick, ui);
     refresh(ui, FALSE);

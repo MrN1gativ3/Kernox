@@ -4,110 +4,81 @@
 
 <p align="center"><strong>Runtime protection. Beyond patching.</strong></p>
 
-Kernox is a Linux eBPF monitor with a local desktop dashboard. It loads signed
-rules for kernel alerts and supports optional, workload-scoped prevention.
+Kernox is a kernel runtime security and enforcement tool for a single Linux
+host. Signed eBPF rules report kernel-level security events in a local GTK
+dashboard and support workload-scoped protections while patches are pending.
 
-`build.sh` builds and packages Kernox. `manage.sh` installs it. After installation,
-`kernox-manage` handles rule updates, status, and removal from any directory.
-
-[Install](#install) · [Update](#update) · [Build](#build-from-source) ·
-[Package a release](#package-a-release) · [Uninstall](#uninstall) ·
-[Architecture](#architecture) · [Contributing](CONTRIBUTING.md)
+[Install](#install) · [Update rules](#update-rules) · [Upgrade Kernox](#upgrade-kernox) ·
+[Check status](#check-status) · [Uninstall](#uninstall) · [Architecture](#architecture) ·
+[Build from source](#build-from-source) · [Package a release](#package-a-release)
 
 ## Install
 
-Download the **application archive** for your Fedora version and CPU architecture
-and its `-SHA256SUMS` file from the [official GitHub release](https://github.com/MrN1gativ3/Kernox/releases).
-Check the archive against the published checksum from your download directory.
+**The application archive installs Kernox and its bundled signed rules in one step.**
+It already includes the compiled binaries and the public verification key.
+
+### Download and verify
+
+Choose the application archive and checksum file for your Fedora version and
+CPU architecture. [GitHub Releases](https://github.com/MrN1gativ3/Kernox/releases) · [Runtime requirements](packaging/release-install.md)
+
+- `kernox-VERSION-ARCH.tar.gz`
+- `kernox-VERSION-ARCH-SHA256SUMS`
+
+From the download directory, use the checksum file's actual name.
 
 ```sh
 sha256sum --check --ignore-missing kernox-VERSION-ARCH-SHA256SUMS
 ```
 
-Once the application archive shows **OK**, extract it and run this from the
-`Kernox` directory.
+### Install the app and rules
+
+After the application archive shows **OK**, extract it into a fresh directory.
+Run this from the extracted `Kernox` folder.
 
 ```sh
 sudo ./manage.sh install
 ```
 
-The archive includes prebuilt binaries and the public verification material.
-The installer verifies and loads the bundled rules, starts Kernox, and adds the
-dashboard to the app menu. Open **Kernox** and check **Alert rules** for
-**Enabled**. Kernox remains disabled at boot. [Runtime requirements](packaging/release-install.md)
+The installer verifies the bundled alert rules, starts Kernox, and loads them
+automatically. Open **Kernox** from the app menu and check **Alert rules** for
+**Enabled**.
 
-A unified application archive also includes signed prevention profiles.
-In **Prevention rules**, review the workload scope before enabling blocking.
-The system prompts for administrator authentication. **Attached** confirms the
-hooks are active for that cgroup. [Scope and validation guide](detections/scoped-prevention.md)
+### Enable optional prevention
 
-Each dashboard rule has a numeric ID above its title. Alerts show the same
-number as the rule that fired. Hover over the ID to see the signed name used
-by the CLI. The [rule catalog](detections/rule_catalog.h) records the built-in numbers.
+If you installed a unified release, the bundled prevention profiles are
+approved with blocking off. Review the workload scope in **Prevention rules**
+before enabling a profile. The system prompts for administrator authentication.
+**Attached** confirms the hooks are active for the selected cgroup.
+[Prevention scope guide](detections/scoped-prevention.md)
+
+Each rule has a numeric ID above its title. Alerts show the same ID as the rule
+that fired. Hover over the number to see the signed rule ID used by the CLI.
+[Rule catalog](detections/rule_catalog.h)
 
 ## Update
 
-**Rules only.** Download the separate `*-rules.tar.gz` asset, check it with the
-release's `-SHA256SUMS` file, and pass the archive directly to the installed updater.
+### Update rules
+
+For a rule-only update, download the separate `kernox-VERSION-ARCH-rules.tar.gz`
+file and check it against the release's `-SHA256SUMS` file. Pass the archive
+directly to the installed updater.
 
 ```sh
 sudo kernox-manage update ~/Downloads/kernox-VERSION-ARCH-rules.tar.gz
 ```
 
-Kernox verifies the rules against the installed public key. New rule IDs load
-while the daemon is running. A higher signed version of an approved rule
-restarts the alert service briefly. If the new set fails to attach, the
-updater restores the previous set. Replacements require a higher manifest
-version. This asset updates alerts, while scoped prevention uses the
-[separate approval flow](detections/scoped-prevention.md).
+Kernox verifies the signatures with its installed key. New alert rules load
+while the daemon is running. A higher signed version of an existing rule
+briefly restarts the alert service. Kernox restores the previous rule set
+if the new set fails to attach. Scoped prevention profiles follow their own
+approval flow. [Prevention scope guide](detections/scoped-prevention.md)
 
-**Application.** Check and extract the new application archive and run
-`sudo ./manage.sh install` from its `Kernox` directory. The installer reuses
-the trusted key and applies the bundled signed rules.
+### Upgrade Kernox
 
-## Build from source
-
-Install the [Fedora build requirements](packaging/README.md#fedora-build-requirements),
-then build as a regular user.
-
-```sh
-./build.sh
-```
-
-To install a source build with publisher-signed rules, pass the rule archive
-from the matching release to the installer.
-
-```sh
-sudo ./manage.sh install --bundles /path/to/kernox-VERSION-ARCH-rules.tar.gz /path/to/verified-public.gpg
-```
-
-For locally signed rules, the installer discovers `bundle-output/signatures/`
-or `bundle-output/unified/` in the checkout.
-
-## Create a detection
-
-Place rule source under `detections/`. Use the
-[signed eBPF alert rule guide](detections/ebpf-alerts.md) to define its stable ID,
-observed evidence, and possible interpretation. Test benign look-alikes before
-claiming CVE coverage. When a rule changes, increment its manifest version
-before signing.
-
-## Package a release
-
-Set the release version in [src/version.h](src/version.h). On the signing
-machine, set `SIGNER_FINGERPRINT` and `PUBLIC_KEYRING`, then run the release script.
-
-```sh
-./release.sh
-```
-
-The script builds and tests Kernox before signing and packaging. Use
-`./release.sh --with-prevention` for a unified release with opt-in prevention.
-
-Upload the **application archive**, **rule archive**, and **SHA-256 checksum file**
-from `release-staging/` to the same GitHub release. The rule archive serves
-existing installations.
-[Maintainer packaging guide](packaging/README.md#package-a-release)
+Download and verify the new **application archive**, then extract it into a
+fresh directory. Run `sudo ./manage.sh install` from the new `Kernox` folder.
+The installer reuses the trusted key and applies the bundled signed rules.
 
 ## Check status
 
@@ -116,15 +87,15 @@ kernox-manage status
 sudo kernox-manage status --signatures
 ```
 
-The signature view verifies the approved alert-only bundles and the
-allowlisted prevention bundles separately. The prevention service state
-indicates whether blocking is active. Use `kernox-manage status --events`
-for recent events. If the service is stopped
-after a reboot, run `sudo kernox-manage start`. For startup or attachment errors, see
+The first command shows running rules. The signature view checks installed
+bundles and reports the prevention service state. Use
+`kernox-manage status --events` for recent events.
+
+After a reboot, start Kernox with
+`sudo kernox-manage start`. For startup or attachment errors, see
 `sudo journalctl -u kernox.service -n 50`. If the dashboard is disconnected,
-check that the service is running and that your current session belongs to
-the group selected at install. The installer uses the invoking account’s
-primary group for dashboard access.
+check the service and your dashboard access. The installer grants dashboard
+access to the invoking account’s primary group.
 
 ## Uninstall
 
@@ -223,9 +194,8 @@ Kernox is designed for one person administering their own Linux host. The
 owner can inspect a signed bundle, apply it locally, and see what the running
 daemon actually loaded. The dashboard and alerts stay on that machine.
 
-The catalog records the test status and limits of the shipped rules. The
-upgraded daemon rejects retired review bundles, and the installer skips them
-when it restores approved rules.
+The daemon rejects retired review bundles, and the installer skips them
+when restoring approved rules.
 
 A signature authenticates the bundle and its metadata. Maintainers review
 the eBPF code and keep the private signing key on the signing machine. An
@@ -235,12 +205,47 @@ additional evidence.
 See the [detection catalog](detections/README.md) for coverage and known gaps,
 and the [packaging guide](packaging/README.md) for maintainer builds.
 
-## Test and contribute
+## Build from source
+
+Install the [Fedora build requirements](packaging/README.md#fedora-build-requirements),
+then build as a regular user.
 
 ```sh
-./build.sh test
+./build.sh
 ```
 
-To check all 12 rules from a unified release, use the
-[Fedora VM acceptance test](tests/release-vm.md).
-See [CONTRIBUTING.md](CONTRIBUTING.md) for what to include with a change.
+To install a source build with publisher-signed rules, pass the rule archive
+from the matching release to the installer.
+
+```sh
+sudo ./manage.sh install --bundles /path/to/kernox-VERSION-ARCH-rules.tar.gz /path/to/verified-public.gpg
+```
+
+For locally signed rules, the installer discovers `bundle-output/signatures/`
+or `bundle-output/unified/` in the checkout.
+
+## Create a detection
+
+Place rule source under `detections/`. Use the
+[signed eBPF alert rule guide](detections/ebpf-alerts.md) to define its stable ID,
+observed evidence, and possible interpretation. When a rule changes, increment
+its manifest version before signing.
+
+## Package a release
+
+Set the release version in [src/version.h](src/version.h). On the signing
+machine, set `SIGNER_FINGERPRINT` and `PUBLIC_KEYRING`, then run the release script.
+
+```sh
+./release.sh
+```
+
+The script builds, signs, and packages Kernox. Use
+`./release.sh --with-prevention` for a unified release with opt-in prevention.
+
+Upload the **application archive**, **rule archive**, and **SHA-256 checksum file**
+from `release-staging/` to the same GitHub release. The rule archive serves
+existing installations.
+[Maintainer packaging guide](packaging/README.md#package-a-release)
+
+See [Contributing](CONTRIBUTING.md) for development guidelines.

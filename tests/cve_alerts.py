@@ -1,4 +1,4 @@
-"""Check the retained CVE rule's synthetic telemetry and dashboard alert."""
+"""Check the signed alert fixtures at the dashboard feed."""
 import json
 from pathlib import Path
 import sys
@@ -21,5 +21,26 @@ def main():
     print("PASS CVE-2026-145930: one correlated alert reached the dashboard; ordinary kTLS produced telemetry only.")
 
 
+def check_faults(snapshot, manifests):
+    expected = {}
+    for manifest in manifests:
+        fields = dict(line.split("=", 1) for line in Path(manifest).read_text().splitlines()[1:])
+        expected[fields["id"]] = fields
+    rows = [line.split("\t") for line in Path(snapshot).read_text().splitlines()]
+    faults = [row for row in rows if row[0] == "signed-alert"]
+    assert expected and len(faults) == len(expected), "missing or duplicate fault fixture alerts"
+    assert [row[2] for row in rows if row[0] == "alert"] == ["CVE-2026-145930"]
+    for row in faults:
+        fields = expected.pop(row[2])
+        assert row[3] == fields["version"]
+        assert row[9] == "1"
+        assert row[10:12] == [fields["description"], fields["potential"]]
+        print(f"PASS {row[2]}: synthetic fault alert reached the dashboard feed.")
+    assert not expected
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1] == "--faults":
+        check_faults(sys.argv[2], sys.argv[3:])
+    else:
+        main()

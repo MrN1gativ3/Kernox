@@ -16,6 +16,43 @@ The script uses a temporary alert daemon, dedicated test cgroups, and a private
 mock libvirt socket. It stops its own guards and removes its test cgroups on
 exit. It reads the installed trust and approvals without updating them.
 
+## Run on the current host
+
+Use the existing installation for trust and prevention approvals. From a
+checkout containing the built engine and signed `bundle-output/unified/`
+bundles, run:
+
+```sh
+sudo python3 tests/release-vm.py --host .
+```
+
+You can also pass an extracted unified release directory in place of `.`.
+Host mode keeps temporary TUN/TAP devices in a private network namespace.
+If a kernel module needed for a socket or device test is unavailable, the
+script marks the case **BLOCKED** and skips that probe. The test leaves
+installed services and prevention settings alone.
+
+## Cases and reports
+
+Run `./build.sh test` for the automated suite, or
+`./build.sh test --prevention` to include the prevention regressions.
+
+Run the six positive alert tests without sudo:
+
+```sh
+make cve-test
+```
+
+The tests print a result for each CVE and save the six synthetic alert records
+in `build/alert-fixtures.tsv`. They use the signed loader with disposable keys
+and a test daemon. The fault matcher also checks missing, wrong-order, and
+neighboring stack frames. These checks verify the fixture matches and the
+dashboard feed. A live positive requires an actual matching kernel event.
+
+To see the six test alerts, run `make cve-preview` from your desktop session.
+The isolated window opens on **Alerts**. Close the window to clean up the test
+daemon. The installed dashboard and alert history stay separate.
+
 | Prevention rule | Operations expected to be blocked inside the scope |
 | --- | --- |
 | AF_ALG | Open an ordinary crypto socket |
@@ -33,10 +70,19 @@ names and paths. A request denied by the kernel before Kernox attaches marks
 that case **BLOCKED** and the overall run exits nonzero.
 
 The six alert rules must verify, attach, and stay quiet during the benign
-loopback workload. `./build.sh test --prevention` exercises offline alert
-positives and near misses. The VM checks cover the listed kernel operations.
+loopback workload. The live checks cover the listed kernel operations.
 They cannot establish an exhaustive false-positive or false-negative rate,
 all secondary enforcement hooks, or exploit prevention.
 
 The script prints a private report directory under `/tmp` with the summary,
-dashboard snapshot, per-probe results, guard logs, and deny records.
+dashboard snapshot, per-probe results, guard logs, and deny records. A
+prevention profile's **PASS** line includes the number of audited denies.
+
+## Fedora host results
+
+On Fedora with kernel `7.3.6-300.fc45.x86_64`, ten of 12 rules passed their live
+checks. All six alert rules attached and stayed quiet under benign loopback
+traffic. L2CAP, libvirt read-only, TCP filter, and TUN/TAP logged 14 audited
+denies in total, allowed their benign and out-of-scope controls, and passed
+rollback. AF_ALG and PPPoE were blocked by unavailable kernel baselines.
+This run leaves live CVE attribution and exploit prevention unverified.

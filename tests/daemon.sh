@@ -22,6 +22,22 @@ mkdir "$work/keys" "$work/control" "$work/status"
 gpg_cmd() {
     gpg --homedir "$work/keys" --batch --quiet "$@"
 }
+prepare_fault_fixtures() (
+    output=$1
+    for header in detections/CVE-*/fault.h; do
+        directory=$(dirname "$header")
+        id=$(basename "$directory")
+        bundle="$output/$id"
+        {
+            IFS= read -r description
+            IFS= read -r potential
+        } < "$directory/fault.txt"
+        sh tools/prepare-package.sh "build/$id.fault.bpf.o" "$bundle" \
+            kernox-x86-fault-v1 "$id" 1 alert "$description" "$potential"
+        gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
+            --output "$bundle/manifest.sig" "$bundle/manifest"
+    done
+)
 gpg_cmd --passphrase '' --quick-generate-key 'Kernox Test Trusted' ed25519 sign 1d
 gpg_cmd --passphrase '' --quick-generate-key 'Kernox Test Unknown' ed25519 sign 1d
 gpg_cmd --export 'Kernox Test Trusted' > "$work/trusted.gpg"
@@ -228,6 +244,15 @@ if [ "${3:-}" = cves ]; then
     "$kernox" events "$work/status" > "$work/cve.events"
     "$kernox" dashboard "$work/status" --snapshot > "$work/cve.snapshot"
     python3 -B tests/cve_alerts.py "$work/cve.events" "$work/cve.snapshot"
+    prepare_fault_fixtures "$work/fault-signatures"
+    "$kernox" load "$work/control" "$work/fault-signatures/"*
+    "$kernox" dashboard "$work/status" --snapshot > "$work/all-alert-fixtures.tsv"
+    python3 -B tests/cve_alerts.py --faults "$work/all-alert-fixtures.tsv" "$work/fault-signatures/"*/manifest
+    cp "$work/all-alert-fixtures.tsv" build/alert-fixtures.tsv
+    if [ "${4:-}" = cve-preview ]; then
+        printf '%s\n' 'The isolated dashboard will show six test alerts. Close the window to finish.'
+        ./build/kernox-dashboard --isolated "$work/status"
+    fi
     test "$(stat -c %a "$work/history/alerts.v2")" = 600
     kill "$daemon"
     wait "$daemon"
@@ -563,13 +588,7 @@ sync_rules "$work/alert-sync" | grep -Fq 'Loaded 1 detection(s)'
 
 
 if [ -x build/kernox-dashboard ]; then
-    for fault_object in build/CVE-*.fault.bpf.o; do
-        id=$(basename "$fault_object" .fault.bpf.o)
-        bundle="$work/fault-signatures/$id"
-        sh tools/prepare-package.sh "$fault_object" "$bundle" kernox-x86-fault-v1 "$id" 1 alert
-        gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
-            --output "$bundle/manifest.sig" "$bundle/manifest"
-    done
+    prepare_fault_fixtures "$work/fault-signatures"
     # Unrelated files in a bundle must never be included in a release archive.
     cp "$work/trusted.gpg" "$work/alert-sync/signed-alert/extra.gpg"
     python3 -B tools/kernox-release "$work/trusted.gpg" "$work/alert-sync" "$work/release.tar.gz" \
