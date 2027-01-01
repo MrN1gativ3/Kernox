@@ -11,6 +11,12 @@
 #define LOGO "/org/kernox/icons/scalable/apps/kernox.svg"
 #define DIRTY_WRAP "CVE-2026-145930"
 
+enum alert_filter { ALERT_ALL, ALERT_CREDENTIALS, ALERT_RULE, ALERT_SHELL, ALERT_FILTERS };
+
+static const char *const filter_names[ALERT_FILTERS] = {
+    "All", "Credentials", "Rule match", "Shell",
+};
+
 struct prevention_control {
     struct dashboard_ui *ui;
     GtkWidget *card, *status, *button, *selection;
@@ -22,10 +28,13 @@ struct prevention_control {
 struct dashboard_ui {
     const char *directory;
     char *client;
-    GtkWidget *connection, *connection_light, *coverage, *list, *detail;
-    GtkWidget *detail_scroll, *back;
+    GtkWidget *connection, *connection_light, *monitoring, *monitor_strip, *coverage, *list;
     GtkWidget *alert_views, *empty_title, *empty_body, *empty_action;
     GtkWidget *count, *pause, *refresh_button;
+    GtkWidget *filters[ALERT_FILTERS];
+    enum alert_filter filter;
+    gboolean changing_filter;
+    char *query;
     GtkWidget *views, *rules;
     struct prevention_control controls[G_N_ELEMENTS(prevention_ids)];
     GtkWidget *bulk, *select_all, *enable_selected, *disable_selected;
@@ -36,54 +45,61 @@ struct dashboard_ui {
     GCancellable *cancel;
     guint timer;
     gboolean pending, manual_refresh, paused, connected, checked, alerts_connected, alerts_checked;
-    gboolean rendering, requesting_rules, isolated;
-    guint64 selected;
+    gboolean requesting_rules, isolated;
     struct dashboard_snapshot snapshot;
 };
 
 static const char css[] =
-    "window.kernox { background: #141817; color: #eaf0ed; font-family: Sans; font-size: 15px; border-radius: 0; }"
+    ".kernox { background: #191c21; color: #edf0f2; font-family: Sans; font-size: 15px; border-radius: 0; }"
     "window.kernox decoration { border-radius: 0; }"
+    ".console-page { background: #191c21; padding: 10px 12px; }"
     ".brand { font-size: 17px; font-weight: 700; letter-spacing: 2px; }"
     ".muted { color: #aeb8bf; }"
     ".caption { color: #aeb8bf; font-size: 14px; }"
     ".status { color: #f0bb7e; font-weight: 600; }"
-    ".connection-badge { background: #1a201e; border: 1px solid #323b36; border-radius: 0; padding: 5px 8px; }"
+    ".monitor-strip { background: #23282e; border: 1px solid #3b434a; border-left: 3px solid #77828a; padding: 9px 11px; }"
+    ".monitor-strip.online { border-left-color: #70cdb5; }"
+    ".monitor-strip.offline { border-left-color: #ff8c9c; }"
+    ".monitor-title { font-weight: 600; }"
+    ".monitor-strip.online .monitor-title { color: #a1e0ce; }"
+    ".monitor-strip.offline .monitor-title { color: #ffc0ca; }"
     ".connection-light { border-radius: 0; background: #8b9691; }"
     ".connection-light.online { background: #67d5b2; }"
     ".connection-light.offline { background: #ff7e7e; }"
-    ".heading { font-size: 23px; font-weight: 600; }"
     ".subheading { font-size: 17px; font-weight: 600; }"
     ".evidence { font-size: 15px; }"
-    ".detail { background: #1c2220; border-radius: 0; padding: 12px; }"
-    ".rule-card { background: #1e2522; border-bottom: 1px solid #303a35; border-radius: 0; padding: 7px 9px; }"
+    ".rule-card { background: #242930; border-bottom: 1px solid #3b434a; border-radius: 0; padding: 7px 9px; }"
     ".rule-title { color: #eaf0ed; font-size: 15px; font-weight: 400; }"
     ".rule-meta, .rule-details { color: #aeb8bf; font-size: 14px; }"
     ".rule-state { color: #87cdb5; font-size: 14px; }"
     ".rule-count { color: #c1d2cb; font-size: 14px; }"
-    ".rule-bar { border-bottom: 1px solid #303a35; padding-bottom: 4px; }"
+    ".rule-bar { border-bottom: 1px solid #3b434a; padding-bottom: 4px; }"
     ".kernox button.control.rule-button { font-size: 14px; font-weight: 400; padding: 3px 7px; }"
-    ".report-summary { background: #242a25; border-left: 2px solid #fac48b; padding: 14px; }"
-    ".report-section { background: #1c2220; border-top: 1px solid #323b36; padding: 12px 14px; }"
-    ".quiet { background: #1a211e; border-radius: 0; padding: 12px; }"
-    ".alert-label { color: #fac48b; font-size: 14px; font-weight: 700; }"
+    ".report-section { border-top: 1px solid #3b434a; padding: 9px 0 3px; }"
+    ".quiet { background: #23282e; border-radius: 0; padding: 12px; }"
+    ".detected { background: #2c3f3d; color: #aee4d6; font-size: 13px; font-weight: 600; padding: 3px 6px; }"
+    ".credential .detected { background: #453a2c; color: #f7cf9b; }"
     ".mono { font-family: Monospace; font-size: 14px; }"
     ".rule-count.rule-hit-count { color: #fac48b; }"
-    ".navigation button { color: #b5c3bc; background: #1a201e; border: 0; border-radius: 0; box-shadow: none; font-size: 15px; padding: 4px 10px; }"
-    ".navigation button:checked { color: #edf5f0; background: #2d4238; }"
+    ".navigation button { color: #bfc8cf; background: #22272d; border: 0; border-radius: 0; box-shadow: none; font-size: 15px; padding: 4px 10px; }"
+    ".navigation button:checked { color: #ccf2e7; background: #2b4240; }"
     ".alert-list { background: transparent; }"
-    ".alert-list row { border-bottom: 1px solid #282f36; padding: 8px 7px; outline-offset: -3px; }"
-    ".alert-list row label { color: #eaf0ed; }"
-    ".alert-list row label.caption { color: #aeb8bf; }"
-    ".alert-list row label.alert-label { color: #fac48b; }"
-    ".alert-list row:hover { background: #21272d; }"
-    ".alert-list row:selected { background: #26332f; color: #e9ecef; border-radius: 0; }"
-    ".kernox separator { background: #282f36; min-width: 1px; min-height: 1px; }"
-    ".kernox scrollbar, .kernox scrollbar trough { background: #1a201e; }"
-    ".kernox scrollbar slider { background: #64746b; border-color: #1a201e; }"
-    ".kernox button.control { background: #20262b; color: #e9ecef; border: 1px solid #323b41;"
+    ".alert-list row { padding: 0 0 8px; background: transparent; }"
+    ".alert-card { background: #252a31; border: 1px solid #3b434a; border-left: 3px solid #609789; padding: 9px 11px; }"
+    ".alert-card.credential { border-left-color: #d7a361; }"
+    ".evidence-cell { background: #20252b; padding: 5px 7px; }"
+    ".report-toggle title { color: #a5d6cb; padding: 3px 0; }"
+    ".kernox entry.alert-search { background: #22272d; color: #edf0f2; border: 1px solid #434c55; border-radius: 0; padding: 5px 8px; }"
+    ".kernox entry.alert-search:focus { border-color: #75a99d; }"
+    ".kernox separator { background: #3b434a; min-width: 1px; min-height: 1px; }"
+    ".kernox scrollbar, .kernox scrollbar trough { background: #22272d; }"
+    ".kernox scrollbar slider { background: #68747e; border-color: #22272d; }"
+    ".kernox button.control { background: #282e35; color: #edf0f2; border: 1px solid #434c55;"
     " border-radius: 0; padding: 5px 8px; box-shadow: none; }"
-    ".kernox button.control:hover, .kernox button.control:checked { background: #2b3a34; }"
+    ".kernox button.control:hover { background: #343e46; }"
+    ".kernox button.control:checked { background: #2b4240; border-color: #609789; color: #ccf2e7; }"
+    ".kernox button.prevention { color: #b3e3d8; }"
+    ".kernox .filters button.control { padding: 3px 7px; font-size: 14px; }"
     ".kernox button.control:disabled { color: #9aa5ad; }"
     ".kernox button.link { color: #8bddc2; padding: 0; }";
 
@@ -158,7 +174,7 @@ static const struct rule_display *rule_display(const char *id)
     return NULL;
 }
 
-static GtkWidget *rule_id_label(const char *id)
+static char *rule_number(const char *id)
 {
     const struct rule_display *rule = rule_display(id);
     guint64 number;
@@ -170,7 +186,12 @@ static GtkWidget *rule_id_label(const char *id)
         digest[12] = '\0';
         number = 1000 + g_ascii_strtoull(digest, NULL, 16);
     }
-    g_autofree char *text = g_strdup_printf("Rule ID: %03" G_GUINT64_FORMAT, number);
+    return g_strdup_printf("Rule ID %03" G_GUINT64_FORMAT, number);
+}
+
+static GtkWidget *rule_id_label(const char *id)
+{
+    g_autofree char *text = rule_number(id);
     GtkWidget *widget = label(text, "caption");
     gtk_widget_set_tooltip_text(widget, id);
     return widget;
@@ -229,13 +250,15 @@ static void fact(GtkGrid *grid, int row, const char *name, const char *value)
 #endif
 }
 
-static const char *alert_title(const struct dashboard_alert *alert)
+static char *alert_title(const struct dashboard_alert *alert)
 {
-    if (alert->generic_alert)
-        return "Potential security-relevant activity";
-    if (alert->web_shell)
-        return "Potential unexpected shell activity";
-    return "Potential privilege escalation after kTLS";
+    if (!alert->generic_alert && !alert->web_shell)
+        return g_strdup("Potential privilege escalation after kTLS");
+    const struct rule_display *rule = rule_display(alert->id);
+    if (rule)
+        return g_strdup_printf("Potential %s", rule->name);
+    return g_strdup(alert->web_shell ? "Potential unexpected shell activity" :
+                    "Potential security-relevant activity");
 }
 
 static const char *related_cve(const char *id)
@@ -249,36 +272,25 @@ static const char *related_cve(const char *id)
     return id;
 }
 
-static void render_detail(struct dashboard_ui *ui, const struct dashboard_alert *alert)
+static const char *alert_observation(const struct dashboard_alert *alert)
 {
-    clear_box(ui->detail);
-    if (!alert)
-        return;
-
-    const char *description = alert->text.description[0] ? alert->text.description :
+    return alert->text.description[0] ? alert->text.description :
         alert->generic_alert ? "The signed eBPF rule reported a match. Consult its documentation for the evidence code." :
         alert->web_shell ? "A shell executed with an immediate parent matching a web service task name." :
         "A process changed to effective UID 0 after a recent kTLS configuration attempt.";
+}
+
+static void render_detail(GtkWidget *detail, const struct dashboard_alert *alert,
+                          const char *received)
+{
     const char *potential = alert->text.potential[0] ? alert->text.potential :
         "Review the recorded evidence and rule context before attributing this activity.";
-    g_autoptr(GDateTime) wall = alert->received_ms > 0 && alert->received_ms < G_GUINT64_CONSTANT(253402214400000)
-        ? g_date_time_new_from_unix_local((gint64)(alert->received_ms / 1000)) : NULL;
-    g_autofree char *wall_time = wall ? g_date_time_format(wall, "%b %e, %Y · %H:%M:%S %Z") : NULL;
-    GtkWidget *summary = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
-    style(summary, "report-summary");
-    append(summary, rule_id_label(alert->id), FALSE);
-    append(summary, label(alert_title(alert), "heading"), FALSE);
-    if (wall_time)
-        append(summary, label(wall_time, "caption"), FALSE);
-    append(summary, label("What Kernox observed", "subheading"), FALSE);
-    append(summary, label(description, "evidence"), FALSE);
-    append(ui->detail, summary, FALSE);
 
     GtkWidget *interpretation = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
     style(interpretation, "report-section");
     append(interpretation, label("Possible interpretation", "subheading"), FALSE);
     append(interpretation, label(potential, "evidence"), FALSE);
-    append(ui->detail, interpretation, FALSE);
+    append(detail, interpretation, FALSE);
 
     GtkWidget *evidence_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     style(evidence_box, "report-section");
@@ -287,8 +299,10 @@ static void render_detail(struct dashboard_ui *ui, const struct dashboard_alert 
     gtk_grid_set_row_spacing(GTK_GRID(grid), 7);
     gtk_grid_set_column_spacing(GTK_GRID(grid), 16);
     append(evidence_box, grid, FALSE);
-    append(ui->detail, evidence_box, FALSE);
+    append(detail, evidence_box, FALSE);
     int row = 0;
+    if (received)
+        fact(GTK_GRID(grid), row++, "Received", received);
     const struct process_context *captured = &alert->process;
     if (alert->pid) {
         g_autofree char *ids = g_strdup_printf("PID %" G_GUINT64_FORMAT " · TID %" G_GUINT64_FORMAT,
@@ -353,133 +367,202 @@ static void render_detail(struct dashboard_ui *ui, const struct dashboard_alert 
         append(links, gtk_link_button_new_with_label(redhat, "Red Hat"), FALSE);
         append(links, gtk_link_button_new_with_label(record, "CVE record"), FALSE);
         append(references, links, FALSE);
-        append(ui->detail, references, FALSE);
-    }
-
-#if GTK_MAJOR_VERSION < 4
-    gtk_widget_show_all(ui->detail);
-#endif
-}
-
-static void render_alert_view(struct dashboard_ui *ui);
-
-static void selected(GtkListBox *list, GtkListBoxRow *row, gpointer user_data)
-{
-    (void)list;
-    struct dashboard_ui *ui = user_data;
-    if (ui->rendering)
-        return;
-    guint position = row ? GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "position")) : 0;
-    const struct dashboard_alert *alert = position ? &ui->snapshot.alerts[position - 1] : NULL;
-    ui->selected = alert ? alert->sequence : 0;
-    render_detail(ui, alert);
-    render_alert_view(ui);
-    if (alert) {
-        gtk_widget_grab_focus(ui->back);
-        GtkAdjustment *scroll = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ui->detail_scroll));
-        gtk_adjustment_set_value(scroll, gtk_adjustment_get_lower(scroll));
+        append(detail, references, FALSE);
     }
 }
 
-static void back_to_alerts(GtkButton *button, gpointer user_data)
+static GtkWidget *evidence_cell(const char *name, const char *value)
 {
-    (void)button;
+    GtkWidget *cell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    style(cell, "evidence-cell");
+    append(cell, label(name, "caption"), FALSE);
+    GtkWidget *text = label(value, "mono");
+    gtk_label_set_selectable(GTK_LABEL(text), TRUE);
+    append(cell, text, FALSE);
+    return cell;
+}
+
+static gboolean matches_search(GtkListBoxRow *row, const struct dashboard_ui *ui)
+{
+    const char *searchable = g_object_get_data(G_OBJECT(row), "searchable");
+    return !ui->query || !ui->query[0] || (searchable && strstr(searchable, ui->query));
+}
+
+static enum alert_filter row_filter(GtkListBoxRow *row)
+{
+    return GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "category"));
+}
+
+static gboolean filter_row(GtkListBoxRow *row, gpointer user_data)
+{
     struct dashboard_ui *ui = user_data;
-    selected(GTK_LIST_BOX(ui->list), NULL, ui);
-    GtkListBoxRow *row = gtk_list_box_get_selected_row(GTK_LIST_BOX(ui->list));
-    if (row)
-        gtk_widget_grab_focus(GTK_WIDGET(row));
+    return (ui->filter == ALERT_ALL || ui->filter == row_filter(row)) && matches_search(row, ui);
 }
 
-static char *age_text(guint64 now, guint64 then)
+static void apply_filters(struct dashboard_ui *ui)
 {
-    if (!then || then > now)
-        return g_strdup("Time unavailable");
-    guint64 seconds = (now - then) / G_GUINT64_CONSTANT(1000000000);
-    if (seconds < 5)
-        return g_strdup("Just now");
-    if (seconds < 60)
-        return g_strdup_printf("%" G_GUINT64_FORMAT "s ago", seconds);
-    if (seconds < 3600)
-        return g_strdup_printf("%" G_GUINT64_FORMAT "m ago", seconds / 60);
-    if (seconds < 86400)
-        return g_strdup_printf("%" G_GUINT64_FORMAT "h ago", seconds / 3600);
-    return g_strdup_printf("%" G_GUINT64_FORMAT "d ago", seconds / 86400);
-}
-
-static void render_queue(struct dashboard_ui *ui, gboolean rebuild)
-{
-    guint count = ui->snapshot.alert_count;
-    g_autofree char *summary = g_strdup_printf("%u retained %s", count, count == 1 ? "alert" : "alerts");
-    set_text(ui->count, summary);
-    if (!rebuild) {
-        for (guint i = 0; i < count; ++i) {
-            GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(ui->list), (int)i);
-            GtkWidget *time = g_object_get_data(G_OBJECT(row), "age");
-            g_autofree char *age = age_text((guint64)g_get_real_time() * 1000,
-                                                ui->snapshot.alerts[count - i - 1].received_ms * 1000000);
-            set_text(time, age);
+    guint counts[ALERT_FILTERS] = {0};
+    gboolean has_shell = FALSE;
+    for (guint i = 0; i < ui->snapshot.alert_count; ++i) {
+        GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(ui->list), (int)i);
+        if (!row)
+            continue;
+        enum alert_filter category = row_filter(row);
+        has_shell |= category == ALERT_SHELL;
+        if (matches_search(row, ui)) {
+            ++counts[ALERT_ALL];
+            ++counts[category];
         }
+    }
+    for (guint i = 0; i < ALERT_FILTERS; ++i) {
+        g_autofree char *text = g_strdup_printf("%s (%u)", filter_names[i], counts[i]);
+        gtk_button_set_label(GTK_BUTTON(ui->filters[i]), text);
+    }
+    gtk_widget_set_visible(ui->filters[ALERT_SHELL], has_shell || ui->filter == ALERT_SHELL);
+    guint shown = counts[ui->filter];
+    g_autofree char *summary = shown == ui->snapshot.alert_count ?
+        g_strdup_printf("%u retained", shown) :
+        g_strdup_printf("%u of %u retained", shown, ui->snapshot.alert_count);
+    set_text(ui->count, summary);
+    gtk_list_box_invalidate_filter(GTK_LIST_BOX(ui->list));
+}
+
+static void search_changed(GtkEditable *entry, gpointer user_data)
+{
+    struct dashboard_ui *ui = user_data;
+#if GTK_MAJOR_VERSION >= 4
+    const char *text = gtk_editable_get_text(entry);
+#else
+    const char *text = gtk_entry_get_text(GTK_ENTRY(entry));
+#endif
+    g_free(ui->query);
+    ui->query = g_utf8_casefold(text, -1);
+    g_strstrip(ui->query);
+    apply_filters(ui);
+}
+
+static void filter_changed(GtkToggleButton *button, gpointer user_data)
+{
+    struct dashboard_ui *ui = user_data;
+    if (ui->changing_filter)
         return;
-    }
+    ui->changing_filter = TRUE;
+    ui->filter = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "category"));
+    for (guint i = 0; i < ALERT_FILTERS; ++i)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ui->filters[i]), i == (guint)ui->filter);
+    ui->changing_filter = FALSE;
+    apply_filters(ui);
+}
 
-    ui->rendering = TRUE;
-    GtkWidget *child;
-    while ((child = first_child(ui->list))) {
+static void render_queue(struct dashboard_ui *ui, gboolean keep_open)
+{
+    guint64 expanded[DASHBOARD_MAX_ALERTS] = {0};
+    for (guint i = 0; keep_open && i < G_N_ELEMENTS(expanded); ++i) {
+        GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(ui->list), (int)i);
+        if (!row)
+            break;
+        GtkExpander *report = g_object_get_data(G_OBJECT(row), "report");
+        const guint64 *sequence = g_object_get_data(G_OBJECT(row), "sequence");
+        if (gtk_expander_get_expanded(report))
+            expanded[i] = *sequence;
+    }
+    GtkListBoxRow *child;
+    while ((child = gtk_list_box_get_row_at_index(GTK_LIST_BOX(ui->list), 0))) {
 #if GTK_MAJOR_VERSION >= 4
-        gtk_list_box_remove(GTK_LIST_BOX(ui->list), child);
+        gtk_list_box_remove(GTK_LIST_BOX(ui->list), GTK_WIDGET(child));
 #else
-        gtk_container_remove(GTK_CONTAINER(ui->list), child);
+        gtk_container_remove(GTK_CONTAINER(ui->list), GTK_WIDGET(child));
 #endif
     }
 
-    GtkListBoxRow *selection = NULL;
-    for (guint position = count; position > 0; --position) {
+    for (guint position = ui->snapshot.alert_count; position > 0; --position) {
         const struct dashboard_alert *alert = &ui->snapshot.alerts[position - 1];
+        enum alert_filter category = alert->generic_alert ? ALERT_RULE :
+            alert->web_shell ? ALERT_SHELL : ALERT_CREDENTIALS;
         GtkWidget *row = gtk_list_box_row_new();
-        GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
-        GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        GtkWidget *time = label("", "caption");
-        g_autofree char *age = age_text((guint64)g_get_real_time() * 1000, alert->received_ms * 1000000);
-        set_text(time, age);
-        append(top, label("ALERT", "alert-label"), TRUE);
-        append(top, time, FALSE);
-        append(content, top, FALSE);
-        GtkWidget *source_label = rule_id_label(alert->id);
+        gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), FALSE);
+        GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        style(card, "alert-card");
+        if (category == ALERT_CREDENTIALS)
+            style(card, "credential");
+        GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        append(top, label("Detected", "detected"), FALSE);
+
+        g_autofree char *number = rule_number(alert->id);
+        g_autofree char *source = g_strdup_printf("%s · %s", number, alert->id);
+        GtkWidget *rule = label(source, "caption");
 #if GTK_MAJOR_VERSION >= 4
-        gtk_label_set_wrap(GTK_LABEL(source_label), FALSE);
+        gtk_label_set_wrap(GTK_LABEL(rule), FALSE);
 #else
-        gtk_label_set_line_wrap(GTK_LABEL(source_label), FALSE);
+        gtk_label_set_line_wrap(GTK_LABEL(rule), FALSE);
 #endif
-        gtk_label_set_ellipsize(GTK_LABEL(source_label), PANGO_ELLIPSIZE_MIDDLE);
-        append(content, source_label, FALSE);
-        append(content, label(alert_title(alert), "subheading"), FALSE);
-        g_autofree char *identity = alert->generic_alert ?
-            g_strdup_printf("PID %" G_GUINT64_FORMAT " · Evidence %" G_GUINT64_FORMAT, alert->pid, alert->evidence) :
-            alert->web_shell ?
-            g_strdup_printf("%s · PID %" G_GUINT64_FORMAT " · UID %" G_GUINT64_FORMAT,
-                            web_shell_name(alert->shell), alert->pid, alert->uid) :
-            g_strdup_printf("PID %" G_GUINT64_FORMAT " · EUID %" G_GUINT64_FORMAT " → %" G_GUINT64_FORMAT,
-                            alert->pid, alert->old_euid, alert->new_euid);
-        append(content, label(identity, "mono"), FALSE);
+        gtk_label_set_ellipsize(GTK_LABEL(rule), PANGO_ELLIPSIZE_END);
+        gtk_widget_set_tooltip_text(rule, source);
+        append(top, rule, TRUE);
+        g_autoptr(GDateTime) wall = alert->received_ms &&
+            alert->received_ms < G_GUINT64_CONSTANT(253402214400000) ?
+            g_date_time_new_from_unix_local((gint64)(alert->received_ms / 1000)) : NULL;
+        g_autofree char *received = wall ? g_date_time_format(wall, "%b %e, %Y · %H:%M:%S %Z") : NULL;
+        if (wall) {
+            g_autofree char *time = g_date_time_format(wall, "%b %e · %H:%M");
+            GtkWidget *time_label = label(time, "caption");
+            gtk_widget_set_tooltip_text(time_label, received);
+            append(top, time_label, FALSE);
+        }
+        append(card, top, FALSE);
+        g_autofree char *title = alert_title(alert);
+        const char *observation = alert_observation(alert);
+        append(card, label(title, "subheading"), FALSE);
+        append(card, label(observation, "evidence"), FALSE);
+
+        const char *task = alert->process.task[0] ? alert->process.task :
+            alert->web_shell ? web_shell_name(alert->shell) : "";
+        g_autofree char *process = alert->pid ?
+            g_strdup_printf("%s%sPID %" G_GUINT64_FORMAT, task, *task ? " · " : "", alert->pid) : NULL;
+        const char *identity_name = category == ALERT_CREDENTIALS ? "Effective UID" :
+            alert->pid ? "UID" : "Evidence code";
+        g_autofree char *identity = category == ALERT_CREDENTIALS ?
+            g_strdup_printf("%" G_GUINT64_FORMAT " → %" G_GUINT64_FORMAT, alert->old_euid, alert->new_euid) :
+            g_strdup_printf("%" G_GUINT64_FORMAT, alert->pid ? alert->uid : alert->evidence);
+        GtkWidget *facts = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_box_set_homogeneous(GTK_BOX(facts), TRUE);
+        if (process)
+            append(facts, evidence_cell("Process", process), TRUE);
+        append(facts, evidence_cell(identity_name, identity), TRUE);
+        append(card, facts, FALSE);
+
+        GtkWidget *report = gtk_expander_new("Alert details");
+        style(report, "report-toggle");
+        GtkWidget *detail = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        render_detail(detail, alert, received);
 #if GTK_MAJOR_VERSION >= 4
-        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), content);
+        gtk_expander_set_child(GTK_EXPANDER(report), detail);
 #else
-        gtk_container_add(GTK_CONTAINER(row), content);
+        gtk_container_add(GTK_CONTAINER(report), detail);
+#endif
+        for (guint i = 0; i < G_N_ELEMENTS(expanded); ++i)
+            if (expanded[i] == alert->sequence)
+                gtk_expander_set_expanded(GTK_EXPANDER(report), TRUE);
+        append(card, report, FALSE);
+
+        g_autofree char *searchable = g_strdup_printf("%s %s %s %s %s %s %s %s",
+            source, title, observation, process ? process : "", identity_name, identity,
+            alert->process.parent, alert->text.potential);
+        g_object_set_data_full(G_OBJECT(row), "searchable", g_utf8_casefold(searchable, -1), g_free);
+        g_object_set_data(G_OBJECT(row), "category", GUINT_TO_POINTER(category));
+        g_object_set_data(G_OBJECT(row), "report", report);
+        guint64 *sequence = g_new(guint64, 1);
+        *sequence = alert->sequence;
+        g_object_set_data_full(G_OBJECT(row), "sequence", sequence, g_free);
+#if GTK_MAJOR_VERSION >= 4
+        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), card);
+#else
+        gtk_container_add(GTK_CONTAINER(row), card);
         gtk_widget_show_all(row);
 #endif
-        g_object_set_data(G_OBJECT(row), "position", GUINT_TO_POINTER(position));
-        g_object_set_data(G_OBJECT(row), "age", time);
         gtk_list_box_insert(GTK_LIST_BOX(ui->list), row, -1);
-        if (ui->selected == alert->sequence)
-            selection = GTK_LIST_BOX_ROW(row);
     }
-    gtk_list_box_select_row(GTK_LIST_BOX(ui->list), selection);
-    ui->rendering = FALSE;
-    if (!selection) {
-        ui->selected = 0;
-        render_detail(ui, NULL);
-    }
+    apply_filters(ui);
 }
 
 static gboolean showing_rules(struct dashboard_ui *ui)
@@ -493,7 +576,7 @@ static void render_alert_view(struct dashboard_ui *ui)
     enum dashboard_alert_view view = dashboard_alert_view(&ui->snapshot, ui->alerts_checked,
                                                           ui->alerts_connected);
     gtk_stack_set_visible_child_name(GTK_STACK(ui->alert_views),
-        view == DASHBOARD_HISTORY ? (ui->selected ? "detail" : "history") : "empty");
+        view == DASHBOARD_HISTORY ? "history" : "empty");
     if (view == DASHBOARD_HISTORY)
         return;
     switch (view) {
@@ -522,12 +605,23 @@ static void render_alert_view(struct dashboard_ui *ui)
 static void render_status(struct dashboard_ui *ui)
 {
     set_text(ui->connection, ui->connected ? "Connected" : ui->checked ? "Disconnected" : "Connecting");
+    const char *monitoring = ui->paused ? "Refresh paused" :
+        !ui->checked ? "Checking the local daemon" :
+        !ui->connected ? "Live alert status unavailable" :
+        showing_rules(ui) || !ui->alerts_checked ? "Local daemon responding" :
+        ui->snapshot.monitored ? "Monitoring active" : "No alert rules active";
+    set_text(ui->monitoring, monitoring);
     unstyle(ui->connection_light, "online");
     unstyle(ui->connection_light, "offline");
-    if (ui->connected)
+    unstyle(ui->monitor_strip, "online");
+    unstyle(ui->monitor_strip, "offline");
+    if (ui->connected) {
         style(ui->connection_light, "online");
-    else if (ui->checked)
+        style(ui->monitor_strip, "online");
+    } else if (ui->checked) {
         style(ui->connection_light, "offline");
+        style(ui->monitor_strip, "offline");
+    }
 
     struct dashboard_snapshot *data = &ui->snapshot;
     g_autoptr(GString) coverage = g_string_new(NULL);
@@ -921,10 +1015,9 @@ static void read_snapshot(GObject *object, GAsyncResult *result, gpointer user_d
         gboolean rebuild = new_instance || next.alert_count != ui->snapshot.alert_count ||
             (next.alert_count && next.alerts[next.alert_count - 1].sequence !=
                                  ui->snapshot.alerts[next.alert_count - 1].sequence);
-        if (new_instance)
-            ui->selected = 0;
         ui->snapshot = next;
-        render_queue(ui, rebuild);
+        if (rebuild)
+            render_queue(ui, !new_instance);
     }
     render_status(ui);
 }
@@ -974,6 +1067,13 @@ static void open_rules(GtkButton *button, gpointer user_data)
     (void)button;
     struct dashboard_ui *ui = user_data;
     gtk_stack_set_visible_child_name(GTK_STACK(ui->views), "alert-rules");
+}
+
+static void open_prevention(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    struct dashboard_ui *ui = user_data;
+    gtk_stack_set_visible_child_name(GTK_STACK(ui->views), "prevention-rules");
 }
 
 static gboolean tick(gpointer user_data)
@@ -1124,12 +1224,12 @@ static void activate(GtkApplication *app, gpointer user_data)
     GtkWidget *window = gtk_application_window_new(app);
     const char *title = ui->isolated ? "Kernox — Isolated test" : "Kernox";
     gtk_window_set_title(GTK_WINDOW(window), title);
-    gtk_window_set_default_size(GTK_WINDOW(window), 700, 475);
+    gtk_window_set_default_size(GTK_WINDOW(window), 790, 580);
     gtk_widget_set_size_request(window, 440, 380);
     style(window, "kernox");
 
     GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    margins(page, 12, 10, 10);
+    style(page, "console-page");
 #if GTK_MAJOR_VERSION >= 4
     gtk_window_set_child(GTK_WINDOW(window), page);
     GtkIconTheme *theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(window));
@@ -1155,40 +1255,73 @@ static void activate(GtkApplication *app, gpointer user_data)
     append(brand, label("KERNOX", "brand"), FALSE);
     append(brand, label("Alert console", "caption"), FALSE);
     append(header, brand, TRUE);
-    GtkWidget *status = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
-    style(status, "connection-badge");
-    gtk_widget_set_valign(status, GTK_ALIGN_CENTER);
+    ui->pause = gtk_toggle_button_new_with_label("Pause");
+    style(ui->pause, "control");
+    g_signal_connect(ui->pause, "toggled", G_CALLBACK(pause_toggled), ui);
+    append(header, ui->pause, FALSE);
+    ui->refresh_button = gtk_button_new_with_label("Refresh");
+    style(ui->refresh_button, "control");
+    gtk_widget_set_tooltip_text(ui->refresh_button, "Refresh now");
+    g_signal_connect(ui->refresh_button, "clicked", G_CALLBACK(clicked), ui);
+    append(header, ui->refresh_button, FALSE);
+    append(page, header, FALSE);
+
+    GtkWidget *status = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    ui->monitor_strip = status;
+    style(status, "monitor-strip");
     ui->connection_light = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_size_request(ui->connection_light, 8, 8);
     gtk_widget_set_valign(ui->connection_light, GTK_ALIGN_CENTER);
     style(ui->connection_light, "connection-light");
     append(status, ui->connection_light, FALSE);
-    ui->connection = label("Connecting", NULL);
-    append(status, ui->connection, FALSE);
-    append(header, status, FALSE);
-    append(page, header, FALSE);
+    GtkWidget *monitor = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    ui->connection = label("Connecting", "monitor-title");
+    ui->monitoring = label("", "caption");
+    append(monitor, ui->connection, FALSE);
+    append(monitor, ui->monitoring, FALSE);
+    append(status, monitor, TRUE);
+    append(status, gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE);
+    GtkWidget *prevention = gtk_button_new_with_label("Prevention rules");
+    style(prevention, "control");
+    style(prevention, "prevention");
+    gtk_widget_set_valign(prevention, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(prevention, "Review scoped prevention and its current state");
+    g_signal_connect(prevention, "clicked", G_CALLBACK(open_prevention), ui);
+    append(status, prevention, FALSE);
+    append(page, status, FALSE);
     ui->coverage = label("", "status");
     append(page, ui->coverage, FALSE);
 
     GtkWidget *queue = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    GtkWidget *queue_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    append(queue_header, label("Alerts", "subheading"), TRUE);
-    ui->count = label("0 retained alerts", "caption");
-    append(queue_header, ui->count, FALSE);
-    append(queue, queue_header, FALSE);
+    GtkWidget *search_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *search = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Search alerts");
+    gtk_entry_set_icon_from_icon_name(GTK_ENTRY(search), GTK_ENTRY_ICON_PRIMARY, "system-search-symbolic");
+    style(search, "alert-search");
+    g_signal_connect(search, "changed", G_CALLBACK(search_changed), ui);
+    append(search_bar, search, TRUE);
+    ui->count = label("0 retained", "caption");
+    gtk_widget_set_valign(ui->count, GTK_ALIGN_CENTER);
+    append(search_bar, ui->count, FALSE);
+    append(queue, search_bar, FALSE);
+    GtkWidget *filters = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    style(filters, "filters");
+    for (guint i = 0; i < ALERT_FILTERS; ++i) {
+        ui->filters[i] = gtk_toggle_button_new();
+        style(ui->filters[i], "control");
+        g_object_set_data(G_OBJECT(ui->filters[i]), "category", GUINT_TO_POINTER(i));
+        append(filters, ui->filters[i], FALSE);
+    }
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ui->filters[ALERT_ALL]), TRUE);
+    for (guint i = 0; i < ALERT_FILTERS; ++i)
+        g_signal_connect(ui->filters[i], "toggled", G_CALLBACK(filter_changed), ui);
+    append(queue, filters, FALSE);
     ui->list = gtk_list_box_new();
     style(ui->list, "alert-list");
-    g_signal_connect(ui->list, "row-activated", G_CALLBACK(selected), ui);
-    append(queue, scroll_area(ui->list), TRUE);
-    GtkWidget *details = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    ui->back = gtk_button_new_with_label("Back to alerts");
-    style(ui->back, "control");
-    gtk_widget_set_halign(ui->back, GTK_ALIGN_START);
-    g_signal_connect(ui->back, "clicked", G_CALLBACK(back_to_alerts), ui);
-    append(details, ui->back, FALSE);
-    ui->detail = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-    ui->detail_scroll = scroll_area(ui->detail);
-    append(details, ui->detail_scroll, TRUE);
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(ui->list), GTK_SELECTION_NONE);
+    gtk_list_box_set_filter_func(GTK_LIST_BOX(ui->list), filter_row, ui, NULL);
+    GtkWidget *no_matches = label("No alerts match this search or filter.", "quiet");
+    gtk_list_box_set_placeholder(GTK_LIST_BOX(ui->list), no_matches);
 
     GtkWidget *empty = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     style(empty, "quiet");
@@ -1207,12 +1340,12 @@ static void activate(GtkApplication *app, gpointer user_data)
     gtk_stack_set_hhomogeneous(GTK_STACK(ui->alert_views), FALSE);
     gtk_stack_set_vhomogeneous(GTK_STACK(ui->alert_views), FALSE);
     gtk_stack_add_named(GTK_STACK(ui->alert_views), empty, "empty");
-    gtk_stack_add_named(GTK_STACK(ui->alert_views), queue, "history");
-    gtk_stack_add_named(GTK_STACK(ui->alert_views), details, "detail");
+    gtk_stack_add_named(GTK_STACK(ui->alert_views), scroll_area(ui->list), "history");
+    append(queue, ui->alert_views, TRUE);
     ui->views = gtk_stack_new();
     gtk_stack_set_hhomogeneous(GTK_STACK(ui->views), FALSE);
     gtk_stack_set_vhomogeneous(GTK_STACK(ui->views), FALSE);
-    gtk_stack_add_titled(GTK_STACK(ui->views), ui->alert_views, "alerts", "Alerts");
+    gtk_stack_add_titled(GTK_STACK(ui->views), queue, "alerts", "Alerts");
     ui->rules = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_stack_add_titled(GTK_STACK(ui->views), scroll_area(ui->rules), "alert-rules", "Alert rules");
     gtk_stack_add_titled(GTK_STACK(ui->views), build_prevention_page(ui),
@@ -1223,17 +1356,6 @@ static void activate(GtkApplication *app, gpointer user_data)
     style(navigation, "navigation");
     gtk_widget_set_halign(navigation, GTK_ALIGN_START);
     append(page, navigation, FALSE);
-    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_set_halign(actions, GTK_ALIGN_END);
-    ui->pause = gtk_toggle_button_new_with_label("Pause");
-    style(ui->pause, "control");
-    g_signal_connect(ui->pause, "toggled", G_CALLBACK(pause_toggled), ui);
-    append(actions, ui->pause, FALSE);
-    ui->refresh_button = gtk_button_new_with_label("Refresh now");
-    style(ui->refresh_button, "control");
-    g_signal_connect(ui->refresh_button, "clicked", G_CALLBACK(clicked), ui);
-    append(actions, ui->refresh_button, FALSE);
-    append(page, actions, FALSE);
     append(page, ui->views, TRUE);
     g_signal_connect(ui->views, "notify::visible-child-name", G_CALLBACK(view_changed), ui);
 
@@ -1255,7 +1377,7 @@ static void activate(GtkApplication *app, gpointer user_data)
     gtk_widget_show_all(window);
 #endif
     g_object_unref(provider);
-    render_detail(ui, NULL);
+    apply_filters(ui);
     gtk_stack_set_visible_child_name(GTK_STACK(ui->views), "alerts");
     render_status(ui);
     ui->timer = g_timeout_add_seconds(2, tick, ui);
@@ -1312,6 +1434,7 @@ int main(int argc, char **argv)
     g_object_unref(ui.cancel);
     g_hash_table_unref(ui.expanded_rules);
     g_free(ui.rules_text);
+    g_free(ui.query);
     g_free(ui.client);
     return status;
 }
