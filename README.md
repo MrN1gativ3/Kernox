@@ -148,8 +148,6 @@ traffic, so this is telemetry with no CVE verdict or dashboard alert.
 
 ![Kernox architecture flowchart showing signed-rule verification, the eBPF alert path, scoped prevention, and the passive network sensor](./assets/kernox-architecture.png)
 
-[Download the editable Excalidraw flow diagram](./assets/kernox-architecture.excalidraw).
-
 1. A bundle contains an eBPF object and a signed manifest. The manifest binds
    the rule ID, version, mode, event ABI, object digest, and any supplied
    descriptions.
