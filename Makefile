@@ -102,7 +102,7 @@ build/dashboard-resources.c: assets/kernox.gresource.xml assets/kernox.svg | bui
 	glib-compile-resources --sourcedir=assets --generate-source --target=$@ $<
 
 build/kernox-dashboard: src/dashboard.c src/dashboard_model.c src/dashboard_model.h src/process_context.h src/alert_text.h src/web_shell_history.h src/prevention_allowlist.h src/scope_profiles.h detections/rule_catalog.h build/dashboard-resources.c | build
-	@$(PKG_CONFIG) --exists $(GTK_PKG) || { echo "Install GTK development headers (Fedora: gtk4-devel or gtk3-devel)" >&2; exit 1; }
+	@$(PKG_CONFIG) --exists $(GTK_PKG) || { echo "Install the GTK 4 or GTK 3 development files for your Linux distribution" >&2; exit 1; }
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(shell $(PKG_CONFIG) --cflags $(GTK_PKG) 2>/dev/null) \
 		$< src/dashboard_model.c build/dashboard-resources.c $(LDFLAGS) $(shell $(PKG_CONFIG) --libs $(GTK_PKG) 2>/dev/null) -o $@
 

@@ -1,14 +1,16 @@
 # Build and package Kernox
 
-## Fedora build requirements
+## Build requirements
 
-```sh
-sudo dnf install gcc make clang libbpf-devel openssl-devel pkgconf-pkg-config \
-    kernel-headers glibc-devel glib2-devel gnupg2 diffutils python3 gtk4-devel
-```
+Use your distribution's package manager to install a C compiler, GNU Make,
+Clang with the BPF target, pkg-config, Python 3, GnuPG, and diffutils. Install
+the C library and Linux userspace headers, plus development files for libbpf,
+OpenSSL, GLib, and GTK 4 or GTK 3. The dashboard build uses
+`glib-compile-resources`.
 
-Install `systemd-devel` as well when building optional prevention. Build on a
-Fedora version and CPU architecture compatible with your release targets.
+Include the libsystemd development files when building optional prevention.
+Build for a CPU architecture and userspace compatible with your release
+targets.
 Build and test as a regular user with `./build.sh` and `./build.sh test`.
 
 ## Package a release
@@ -42,6 +44,6 @@ approval and validation.
 
 Increase the manifest version when a rule changes so installed Kernox can
 replace it. Before publishing, test the application archive and rule asset on
-a Fedora VM representative of your targets. Keep the private signing key on the
+Linux VMs representative of your targets. Keep the private signing key on the
 signing machine. The packaged installer reuses existing host trust during an
 upgrade, so a signer rotation requires a separate trust update.

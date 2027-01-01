@@ -38,7 +38,7 @@ Approval installs the verified bundle and records its ID in the
 administrator-owned `/etc/kernox/prevention.allow`. The guard requires that
 entry before every attachment. The **Prevention rules** panel then offers its toggle.
 
-## Attach and roll back in a disposable Fedora VM
+## Attach and roll back in a disposable Linux VM
 
 Use the [12-rule release acceptance test](../tests/release-vm.md) to check
 all signed prevention profiles together with the six alert rules.

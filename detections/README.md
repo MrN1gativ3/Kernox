@@ -25,6 +25,6 @@ Run `kernox-exposure` to see the package results as JSON lines. To use the sourc
 The available virtualization inventory cannot distinguish guest-to-host exploitation from legitimate operations. There is no virtualization runtime alert in this catalog.
 
 [eBPF kernel fault signatures](ebpf-fault-signatures.md) describes the five
-kernel fault alerts tested on Fedora.
+kernel fault alerts and their validation limits.
 
 See [signed eBPF alert rules](ebpf-alerts.md) to add an observation and correlation rule without changing the daemon.

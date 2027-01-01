@@ -1,6 +1,6 @@
 # Test all 12 Kernox release rules
 
-Use a disposable x86-64 Fedora VM with cgroup v2, BTF, BPF LSM, and
+Use a disposable x86-64 Linux VM with cgroup v2, BTF, BPF LSM, and
 Python 3.12 or later. Verify the release checksum and install the unified
 application archive in the VM so its public key and prevention approvals are
 available. Leave the prevention toggles off throughout the test.
@@ -78,9 +78,9 @@ The script prints a private report directory under `/tmp` with the summary,
 dashboard snapshot, per-probe results, guard logs, and deny records. A
 prevention profile's **PASS** line includes the number of audited denies.
 
-## Fedora host results
+## Linux host results
 
-On Fedora with kernel `7.3.6-300.fc45.x86_64`, ten of 12 rules passed their live
+On one x86-64 host running Linux 7.3.6, ten of 12 rules passed their live
 checks. All six alert rules attached and stayed quiet under benign loopback
 traffic. L2CAP, libvirt read-only, TCP filter, and TUN/TAP logged 14 audited
 denies in total, allowed their benign and out-of-scope controls, and passed

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the 12 signed Kernox rules in a Fedora VM or an explicitly selected host."""
+"""Check the 12 signed Kernox rules in a Linux VM or an explicitly selected host."""
 
 import argparse
 from contextlib import ExitStack, contextmanager

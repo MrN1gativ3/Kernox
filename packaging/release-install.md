@@ -1,9 +1,10 @@
 # Install Kernox
 
-Use this prebuilt application archive on a compatible Fedora host and CPU
-architecture. It needs systemd, Python 3, GnuPG, libbpf, OpenSSL, and the GTK
-major version used for the release. Kernel rules require BTF and their specific
-hooks. GNOME prevention controls also need Polkit and a desktop agent.
+Use this prebuilt archive on a Linux host with a matching CPU architecture and
+compatible runtime libraries. The packaged installer uses systemd. Kernox also
+needs Python 3, GnuPG, libbpf, OpenSSL, and the GTK major version used for the
+release. Kernel rules require BTF and their specific hooks. Desktop prevention
+controls also need Polkit and a desktop agent.
 
 Verify the application archive with its published `-SHA256SUMS` file before
 extracting. Run the check from the directory containing both downloads and

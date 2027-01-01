@@ -49,8 +49,8 @@ eBPF alert bundles and omits journal rules and prevention policies.
 
 ## Verification limits
 
-Disposable-signed objects attached together on Fedora
-`7.3.6-300.fc45.x86_64` in a QEMU guest. Ordinary loopback userspace TLS and
+Disposable-signed objects attached together in an x86-64 QEMU guest running
+Linux 7.3.6. Ordinary loopback userspace TLS and
 kTLS both returned HTTP 200 with zero alerts. Match logic is exercised with
 synthetic stacks. A live positive CVE fault has not been reproduced or verified.
 A match is a potential advisory-consistent fault. Fixed kernels may retain the

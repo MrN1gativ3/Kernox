@@ -7,6 +7,8 @@
 Kernox is a kernel runtime security and enforcement tool for a single Linux
 host. Signed eBPF rules report kernel-level security events in a local GTK
 dashboard and support workload-scoped protections while patches are pending.
+Kernox targets Linux distributions that meet its runtime requirements. The
+packaged installer uses systemd, and rule coverage depends on kernel features.
 
 [Install](#install) · [Update rules](#update-rules) · [Upgrade Kernox](#upgrade-kernox) ·
 [Check status](#check-status) · [Uninstall](#uninstall) · [Architecture](#architecture) ·
@@ -19,8 +21,9 @@ It already includes the compiled binaries and the public verification key.
 
 ### Download and verify
 
-Choose the application archive and checksum file for your Fedora version and
-CPU architecture. [GitHub Releases](https://github.com/MrN1gativ3/Kernox/releases) · [Runtime requirements](packaging/release-install.md)
+Choose the application archive and checksum file for your CPU architecture.
+Check the runtime requirements for your Linux distribution and kernel.
+[GitHub Releases](https://github.com/MrN1gativ3/Kernox/releases) · [Runtime requirements](packaging/release-install.md)
 
 - `kernox-VERSION-ARCH.tar.gz`
 - `kernox-VERSION-ARCH-SHA256SUMS`
@@ -195,13 +198,13 @@ and the [packaging guide](packaging/README.md) for maintainer builds.
 ### In progress
 
 - **Release validation.** Verify a clean install from GitHub, a signed rule-only
-  update, and recovery from a failed rule attachment. Qualify Fedora first and
-  document which Ubuntu releases and kernel configurations are supported.
-- **Prevention coverage.** The Fedora checks exercised L2CAP, libvirt read-only,
+  update, and recovery from a failed rule attachment. Document supported Linux
+  distributions and kernel configurations.
+- **Prevention coverage.** Live checks exercised L2CAP, libvirt read-only,
   TCP filters, and TUN/TAP. AF_ALG and PPPoE still need suitable kernels to verify
   expected denies, ordinary workload behavior, and rollback.
 - **Passive network sensor.** The standalone sensor runs on one interface and
-  prints JSON. Fedora loopback TCP has been checked. Live UDP, IPv6, and IPv4
+  prints JSON. Loopback TCP has been checked. Live UDP, IPv6, and IPv4
   header-option checks are pending.
 
 ### v2 targets
@@ -226,7 +229,7 @@ patches are pending.
 
 ## Build from source
 
-Install the [Fedora build requirements](packaging/README.md#fedora-build-requirements),
+Install the [build requirements](packaging/README.md),
 then build as a regular user.
 
 ```sh
