@@ -352,7 +352,7 @@ def main():
     if not all(directory.is_dir() for directory in (alerts_dir, prevention_dir)) or not (
         os.access(kernox, os.X_OK) and os.access(guard, os.X_OK)
     ):
-        sys.exit("Use a unified release built with release.sh --with-prevention.")
+        sys.exit("Use the extracted unified Kernox release with alert and prevention bundles.")
 
     def interrupt(_signal, _frame):
         raise KeyboardInterrupt

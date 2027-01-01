@@ -1,9 +1,9 @@
 # Test all 12 Kernox release rules
 
 Use a disposable x86-64 Linux VM with cgroup v2, BTF, BPF LSM, and
-Python 3.12 or later. Verify the release checksum and install the unified
-application archive in the VM so its public key and prevention approvals are
-available. Leave the prevention toggles off throughout the test.
+Python 3.12 or later. Follow the [release verification and installation guide](../packaging/release-install.md)
+so the VM has the release verification roots and prevention approvals.
+Leave the prevention toggles off throughout the test.
 
 From the Kernox source checkout on that VM, point the test at the extracted
 unified release directory containing the prebuilt binaries and both bundle sets.
@@ -19,7 +19,7 @@ exit. It reads the installed trust and approvals without updating them.
 ## Run on the current host
 
 Use the existing installation for trust and prevention approvals. From a
-checkout containing the built engine and signed `bundle-output/unified/`
+checkout containing the built engine and verified `bundle-output/unified/`
 bundles, run:
 
 ```sh

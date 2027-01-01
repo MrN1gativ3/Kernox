@@ -95,6 +95,15 @@ struct unix_sock___kernox {
     struct unix_address___kernox *addr;
 } __attribute__((preserve_access_index));
 
+static __always_inline int libvirt_prefix(const char *path)
+{
+    /* Compare bytes directly so Clang cannot add a string data map to the policy ABI. */
+    return path[0] == '/' && path[1] == 'r' && path[2] == 'u' && path[3] == 'n' &&
+           path[4] == '/' && path[5] == 'l' && path[6] == 'i' && path[7] == 'b' &&
+           path[8] == 'v' && path[9] == 'i' && path[10] == 'r' && path[11] == 't' &&
+           path[12] == '/';
+}
+
 SEC("lsm/unix_stream_connect")
 int BPF_PROG(scope_unix_connect, struct sock___kernox *client, struct sock___kernox *peer,
              struct sock___kernox *accepted, int prior)
@@ -126,13 +135,18 @@ int BPF_PROG(scope_unix_connect, struct sock___kernox *client, struct sock___ker
     const int suffix = sizeof("-sock-ro") - 1;
     if (size <= prefix + suffix + 1 || size > (long)sizeof(path))
         return 0;
-    if (__builtin_memcmp(path, "/run/libvirt/", prefix) &&
-        (size <= old_prefix + suffix + 1 || __builtin_memcmp(path, "/var/run/libvirt/", old_prefix)))
+    if (!libvirt_prefix(path) &&
+        (size <= old_prefix + suffix + 1 || path[0] != '/' || path[1] != 'v' ||
+         path[2] != 'a' || path[3] != 'r' || !libvirt_prefix(path + 4)))
         return 0;
     unsigned int last = (unsigned int)size - suffix - 1;
     if (last > sizeof(path) - suffix - 1)
         return 0;
-    return __builtin_memcmp(path + last, "-sock-ro", suffix) ? 0 : deny(CONNECT);
+    const char *end = path + last;
+    if (end[0] != '-' || end[1] != 's' || end[2] != 'o' || end[3] != 'c' ||
+        end[4] != 'k' || end[5] != '-' || end[6] != 'r' || end[7] != 'o')
+        return 0;
+    return deny(CONNECT);
 }
 #endif
 
