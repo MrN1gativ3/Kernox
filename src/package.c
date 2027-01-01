@@ -128,6 +128,19 @@ static int good_signature(int keyring, const struct package *package)
         snprintf(manifest_path, sizeof(manifest_path), "/proc/self/fd/%d", manifest);
         snprintf(signature_path, sizeof(signature_path), "/proc/self/fd/%d", signature);
 
+        char proof_dir[] = "/tmp/kernox-proof.XXXXXX";
+        char proof_path[sizeof(proof_dir) + sizeof("/proof.jsonl")];
+        if (package->attested) {
+            /* GitHub CLI checks the filename suffix before opening the sealed bundle. */
+            if (!mkdtemp(proof_dir))
+                goto done;
+            snprintf(proof_path, sizeof(proof_path), "%s/proof.jsonl", proof_dir);
+            if (symlink(signature_path, proof_path)) {
+                rmdir(proof_dir);
+                goto done;
+            }
+        }
+
         pid_t pid = fork();
         if (pid == 0) {
             int sink = open("/dev/null", O_RDWR | O_CLOEXEC);
@@ -142,7 +155,7 @@ static int good_signature(int keyring, const struct package *package)
             if (package->attested) {
                 char *const args[] = {
                     "timeout", "-k", "1s", "15s", KERNOX_ATTESTATION_VERIFIER,
-                    "attestation", "verify", manifest_path, "--bundle", signature_path,
+                    "attestation", "verify", manifest_path, "--bundle", proof_path,
                     "--custom-trusted-root", keys_path, "--repo", "MrN1gativ3/Kernox",
                     "--cert-identity-regex",
                     "^https://github[.]com/MrN1gativ3/Kernox/[.]github/workflows/release[.]yml@refs/tags/v[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.-]+)?$",
@@ -163,7 +176,12 @@ static int good_signature(int keyring, const struct package *package)
             } while (observed < 0 && errno == EINTR);
             valid = observed == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
         }
+        if (package->attested) {
+            unlink(proof_path);
+            rmdir(proof_dir);
+        }
     }
+done:
     if (signature >= 0)
         close(signature);
     if (manifest >= 0)

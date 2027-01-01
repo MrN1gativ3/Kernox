@@ -15,8 +15,10 @@ an archive built for that system or build from source.
 ## Verify the release
 
 Download the application archive for your CPU architecture and the release
-proof `kernox-release.attestation.jsonl`. Install GitHub CLI from a trusted
-system package source. From the download directory, run these commands as
+proof `kernox-release.attestation.jsonl`. Install a current GitHub CLI in
+`/usr/bin/gh`. If your system package lacks `gh attestation trusted-root`,
+use the [official GitHub CLI package repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md#recommended-official).
+From the download directory, run these commands as
 your regular user before extracting or invoking the installer.
 
 ```sh

@@ -117,3 +117,9 @@ if [ -n "$tools$libraries" ]; then
         exit 1
     fi
 fi
+if [ "$verification_tools" = gh ] &&
+    { ! /usr/bin/gh attestation trusted-root --help >/dev/null 2>&1 ||
+      ! /usr/bin/gh attestation verify --help 2>/dev/null | grep -q -- --deny-self-hosted-runners; }; then
+    echo 'Update the system GitHub CLI for release attestation support. See https://cli.github.com/manual/installation' >&2
+    exit 1
+fi
