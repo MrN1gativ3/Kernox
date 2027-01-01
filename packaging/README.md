@@ -12,6 +12,7 @@ Include the libsystemd development files when building optional prevention.
 Build for a CPU architecture and userspace compatible with your release
 targets.
 Build and test as a regular user with `./build.sh` and `./build.sh test`.
+The current daemon build requires libbpf 1.5 or newer.
 
 ## Package a release
 

@@ -47,6 +47,10 @@ The installer verifies the bundled alert rules, starts Kernox, and loads them
 automatically. Open **Kernox** from the app menu and check **Alert rules** for
 **Enabled**.
 
+On systems with APT or DNF, the installer installs missing runtime dependencies
+from the configured repositories. If those repositories lack a library the
+archive needs, use a compatible archive or build Kernox on the target system.
+
 ### Enable optional prevention
 
 If you installed a unified release, the bundled prevention profiles are
@@ -166,10 +170,11 @@ traffic, so this is telemetry with no CVE verdict or dashboard alert.
    and GTK dashboard can read status through a separate local Unix socket.
    The dashboard runs as a regular user. Kernox opens no network listener.
 
-On GNOME Shell 51, the optional Kernox panel icon can open or quit the
-dashboard, hide the icon, show the enabled-rule count, and notify you about
-new alerts. If GNOME has yet to discover the extension after installation,
-sign out, sign back in, and enable **Kernox Panel** in Extensions.
+The system installer enables **Kernox Panel** by default for the installing
+user on GNOME Shell 51. Sign out and back in if GNOME has yet to discover the
+extension. The icon opens or quits the dashboard, shows the enabled-rule count,
+and notifies you about new alerts. **Hide Kernox panel** keeps it disabled
+across reinstalls.
 
 ## Trust and coverage
 

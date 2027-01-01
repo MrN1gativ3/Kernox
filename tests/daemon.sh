@@ -600,6 +600,7 @@ if [ -x build/kernox-dashboard ]; then
     printf x >> "$work/checksums/release-rules.tar.gz"
     if (cd "$work/checksums" && sha256sum --check --ignore-missing release-SHA256SUMS); then exit 1; fi
     tar -tzf "$work/release.tar.gz" > "$work/release-members"
+    grep -Fxq 'Kernox/packaging/runtime-deps.sh' "$work/release-members"
     test "$(grep -Ec '^Kernox/bundles/[0-9]+/manifest.sig$' "$work/release-members")" -eq 6
     grep -Fxq 'Kernox/manage.sh' "$work/release-members"
     test "$(grep -E '\.gpg$' "$work/release-members")" = Kernox/packaging/release-maintainers.gpg

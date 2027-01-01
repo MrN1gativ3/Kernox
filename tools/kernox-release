@@ -18,7 +18,7 @@ FILES = (
     "tools/kernox-sync", "tools/kernox-exposure",
     "detections/exposure.tsv", "desktop/local.kernox.Dashboard.desktop.in",
     "assets/kernox.svg", "packaging/kernox.service",
-    "packaging/desktop-session.sh",
+    "packaging/desktop-session.sh", "packaging/runtime-deps.sh",
     "packaging/notify-desktop.sh", "desktop/panel/extension.js", "desktop/panel/metadata.json",
     "desktop/panel/panel-symbolic.svg", "desktop/panel/alert-snapshot.js",
 )

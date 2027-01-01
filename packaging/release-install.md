@@ -6,6 +6,12 @@ needs Python 3, GnuPG, libbpf, OpenSSL, and the GTK major version used for the
 release. Kernel rules require BTF and their specific hooks. Desktop prevention
 controls also need Polkit and a desktop agent.
 
+The installer uses APT or DNF, when available, to install missing utilities
+and libraries from the configured repositories. On other systems, install
+the reported dependencies with your package manager before retrying. If an
+archive requires a library version your distribution does not provide, use
+an archive built for that system or build from source.
+
 Verify the application archive with its published `-SHA256SUMS` file before
 extracting. Run the check from the directory containing both downloads and
 confirm the application archive shows **OK**.
@@ -23,8 +29,10 @@ sudo ./manage.sh install
 
 The installer uses the release's bundled public verification material for a
 fresh install. It starts the service and loads the signed rules. Kernox stays
-disabled at boot. If scoped prevention profiles are included, review their
-workload scope before enabling them in **Prevention rules**.
+disabled at boot. The installer enables the panel icon by default for the
+installing user on GNOME Shell 51. Sign out and back in if the icon has yet to
+appear. If scoped prevention profiles are included, review their workload
+scope before enabling them in **Prevention rules**.
 
 ## Update
 

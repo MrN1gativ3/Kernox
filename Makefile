@@ -76,6 +76,7 @@ build/kernox-test: $(DAEMON_SOURCES) $(DAEMON_HEADERS) tests/sensor_stub.c | bui
 		$(shell $(PKG_CONFIG) --libs libcrypto) -o $@
 
 test: all build/filter-test build/loopback-test build/kernox-test build/alert-fixture.bpf.o build/network-test build/fault-signature-test fault-signature-profile-test fault-signatures
+	sh tests/runtime-deps.sh
 	sh tests/uninstall.sh
 	python3 -B tests/exposure.py
 	python3 -B tests/module_policy.py
@@ -124,10 +125,6 @@ build/kernox-panel@local.kernox.shell-extension.zip: desktop/panel/extension.js 
 	mkdir -p build/panel
 	cp desktop/panel/extension.js desktop/panel/alert-snapshot.js desktop/panel/metadata.json desktop/panel/panel-symbolic.svg build/panel/
 	gnome-extensions pack --force --extra-source=panel-symbolic.svg --extra-source=alert-snapshot.js --out-dir=build build/panel
-
-.PHONY: package-alert
-package-alert: build/ktls.bpf.o
-	sh tools/prepare-package.sh build/ktls.bpf.o bundle-output/dirty-wrap-v1 kernox-ktls-v1 CVE-2026-145930 1 telemetry
 
 include detections/prevention.mk
 include detections/CVE-2026-31431/targets.mk

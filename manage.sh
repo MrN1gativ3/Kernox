@@ -135,10 +135,6 @@ def verify(package):
     ).stdout.strip()
 
 
-def operation(*arguments):
-    subprocess.run(["mv", "-T", "--no-copy", *arguments], check=True)
-
-
 try:
     with tempfile.TemporaryDirectory(prefix=".prevention-install.", dir=config) as temporary:
         work = Path(temporary)
@@ -209,15 +205,18 @@ try:
         applied = []
         try:
             for staged, target, exists in replacements:
-                operation(*(["--exchange"] if exists else []), "--", staged, target)
+                if exists:
+                    sync["exchange"](staged, target)
+                else:
+                    staged.rename(target)
                 applied.append((staged, target, exists))
             os.replace(updated, allowlist)
         except (OSError, subprocess.CalledProcessError):
             for staged, target, exists in reversed(applied):
                 if exists:
-                    operation("--exchange", "--", staged, target)
+                    sync["exchange"](staged, target)
                 else:
-                    operation("--", target, staged)
+                    target.rename(staged)
             raise
         print(f"Verified {len(candidates)} prevention profiles. {len(approved.intersection(candidates))} approved for Rules.")
 except (OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -341,6 +340,14 @@ if [ -n "$prevention" ]; then
         exit 1
     }
 fi
+if [ -z "$root" ]; then
+    if [ -n "$prevention" ]; then
+        sh packaging/runtime-deps.sh --with-prevention build/kernox build/kernox-dashboard \
+            build/kernox-network build/kernox-ktls-guard
+    else
+        sh packaging/runtime-deps.sh build/kernox build/kernox-dashboard build/kernox-network
+    fi
+fi
 test -x /usr/bin/gpgv
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -434,7 +441,7 @@ install -d -m 0755 "$panel"
 install -m 0644 desktop/panel/extension.js desktop/panel/alert-snapshot.js desktop/panel/metadata.json desktop/panel/panel-symbolic.svg "$panel/"
 if [ -z "$root" ]; then
     systemctl daemon-reload
-    sh packaging/notify-desktop.sh install
+    sh packaging/notify-desktop.sh install || echo 'Could not update the GNOME panel preference.' >&2
 fi
 echo 'Kernox files installed.'
 if [ ! -s "$root/etc/kernox/maintainers.gpg" ] || [ ! -s "$root/etc/kernox/service.conf" ]; then
@@ -632,7 +639,7 @@ rm -f -- "$root/usr/local/bin/kernox" "$root/usr/local/bin/kernox-dashboard" \
     "$root/etc/systemd/system/kernox-ktls-prevention.service" \
     "$root/etc/systemd/system/kernox-prevention@.service"
 if [ -z "$root" ]; then
-    sh packaging/notify-desktop.sh uninstall
+    sh packaging/notify-desktop.sh uninstall || echo 'Could not clear the GNOME panel preference.' >&2
 fi
 rm -f -- "$root/usr/local/bin/kernox-manage" "$root/usr/local/share/kernox/manage.sh" \
     "$root/usr/local/share/kernox/packaging/notify-desktop.sh" "$root/usr/local/share/kernox/packaging/desktop-session.sh"

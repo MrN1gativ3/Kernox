@@ -33,3 +33,24 @@ test ! -e "$root/var/lib/kernox"
 test ! -e "$root/run/kernox"
 test -f "$root/var/lib/other/keep"
 test -f "$work/source/signing.key"
+
+if [ "$(id -u)" -ne 0 ] && command -v gjs >/dev/null && command -v gsettings >/dev/null &&
+    gsettings list-schemas | grep -Fxq org.gnome.shell; then
+    (
+        export HOME="$work/gnome-home" XDG_CONFIG_HOME="$work/gnome-config" GSETTINGS_BACKEND=keyfile
+        mkdir -p "$HOME" "$XDG_CONFIG_HOME"
+        schema=org.gnome.shell
+        other="['other@example.test']"
+        both="['other@example.test', 'kernox-panel@local.kernox']"
+        gsettings set "$schema" enabled-extensions "$other"
+        sh packaging/desktop-session.sh install
+        sh packaging/desktop-session.sh install
+        test "$(gsettings get "$schema" enabled-extensions)" = "$both"
+        sh packaging/desktop-session.sh uninstall
+        test "$(gsettings get "$schema" enabled-extensions)" = "$other"
+        gsettings set "$schema" disabled-extensions "['kernox-panel@local.kernox']"
+        sh packaging/desktop-session.sh install
+        test "$(gsettings get "$schema" enabled-extensions)" = "$other"
+        printf '%s\n' 'PASS: GNOME panel is enabled on install, removed on uninstall, and respects Hide.'
+    )
+fi
