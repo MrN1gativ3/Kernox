@@ -1,9 +1,11 @@
 #!/usr/bin/python3
 """Verify signed, allowlisted boot policies for modular ESP and RxRPC."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -29,23 +31,33 @@ def read_file(name, limit, dir_fd=None):
     return data
 
 
-def verified_modules(bundle, scratch):
+def verified_modules(bundle, scratch, attested):
     fd = os.open(bundle, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         manifest = read_file("manifest", 512, fd)
-        signature = read_file("manifest.sig", 8192, fd)
+        if attested:
+            catalog = read_file("catalog", 2048, fd)
+            proof = read_file("attestation.jsonl", 65536, fd)
+        else:
+            signature = read_file("manifest.sig", 8192, fd)
     finally:
         os.close(fd)
-    (scratch / "manifest").write_bytes(manifest)
-    (scratch / "manifest.sig").write_bytes(signature)
-    # GnuPG checks the same bounded snapshot whose policy the tool interprets.
-    result = subprocess.run(
-        ["/usr/bin/gpgv", "--homedir", scratch, "--keyring", scratch / "trusted.gpg",
-         scratch / "manifest.sig", scratch / "manifest"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-    )
-    if result.returncode:
-        raise ValueError(f"{bundle}: signature verification failed")
+    if attested:
+        if (not re.fullmatch(rb"kernox-bundle-v1\n(?:[0-9a-f]{64}\n)+", catalog) or
+                hashlib.sha256(manifest).hexdigest().encode() not in catalog.splitlines()[1:]):
+            raise ValueError(f"{bundle}: boot policy is absent from the catalog")
+        (scratch / "catalog").write_bytes(catalog)
+        (scratch / "attestation.jsonl").write_bytes(proof)
+        verify = runpy.run_path(str(Path(__file__).resolve().with_name("kernox-sync")))["github_attestation"]
+        verify(scratch / "catalog", scratch / "attestation.jsonl", scratch / "trust")
+    else:
+        (scratch / "manifest").write_bytes(manifest)
+        (scratch / "manifest.sig").write_bytes(signature)
+        subprocess.run(
+            ["/usr/bin/gpgv", "--homedir", scratch, "--keyring", scratch / "trust",
+             scratch / "manifest.sig", scratch / "manifest"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True,
+        )
     if manifest not in PROFILES:
         raise ValueError(f"{bundle}: unrecognized boot policy")
     return PROFILES[manifest]
@@ -75,7 +87,8 @@ def check_running(modules, cmdline, config, loaded):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--keyring", type=Path, required=True, help="verified public enforcement keyring")
+    parser.add_argument("--trust", "--keyring", dest="trust", type=Path,
+                        default=Path("/etc/kernox/attestation-roots.jsonl"))
     parser.add_argument("--check-running", action="store_true", help="check the running host without changing it")
     parser.add_argument("bundles", type=Path, nargs="+")
     args = parser.parse_args()
@@ -84,10 +97,11 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="kernox-module-policy-") as directory:
             scratch = Path(directory)
-            (scratch / "trusted.gpg").write_bytes(read_file(args.keyring, 65536))
+            trust = read_file(args.trust, 65536)
+            (scratch / "trust").write_bytes(trust)
             modules = set()
             for bundle in args.bundles:
-                verified = verified_modules(bundle, scratch)
+                verified = verified_modules(bundle, scratch, trust.startswith(b"{"))
                 if modules.intersection(verified):
                     raise ValueError("duplicate boot policy")
                 modules.update(verified)
@@ -98,6 +112,9 @@ def main():
             print("Verified current boot policy for " + ", ".join(sorted(modules)))
         else:
             print("module_blacklist=" + ",".join(sorted(modules)))
+    except subprocess.CalledProcessError as error:
+        print((error.stderr or "").strip() or "Module policy: signature verification failed", file=sys.stderr)
+        return 1
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"Module policy: {error}", file=sys.stderr)
         return 1

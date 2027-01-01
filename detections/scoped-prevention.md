@@ -23,20 +23,19 @@ gaps. Install the vendor fixes to remediate the underlying vulnerabilities.
 
 ## Build and verify
 
+`./release.sh prepare` compiles the profiles and prepares the catalog.
+The tagged GitHub release workflow attests one catalog containing both alert
+and prevention rule manifests. The installer approves the included
+prevention bundles with blocking off. To verify an unpacked profile against
+the installed trust without enabling it, use:
+
 ```sh
-./build.sh bundle --unified --sign "$SIGNER_FINGERPRINT" "$PUBLIC_KEYRING"
-./build/kernox-ktls-guard --verify-package "$PUBLIC_KEYRING" \
-  bundle-output/unified/prevention/tcp-filter-deny
+sudo ./manage.sh load --check --prevention /path/to/profile
 ```
 
-The shared catalog is signed once and covers the alert and prevention
-packages under `bundle-output/unified/`. Both use
-`/etc/kernox/maintainers.gpg`. Install with prevention support once using
-`sudo ./manage.sh install --with-prevention`. Explicitly approve the
-desired profile with `sudo ./manage.sh load --prevention PACKAGE_DIR`.
-Approval installs the verified bundle and records its ID in the
-administrator-owned `/etc/kernox/prevention.allow`. The guard requires that
-entry before every attachment. The **Prevention rules** panel then offers its toggle.
+The guard requires a profile entry in the administrator-owned
+`/etc/kernox/prevention.allow` before attachment. The **Prevention rules**
+page offers its toggle only after approval.
 
 ## Attach and roll back in a disposable Linux VM
 

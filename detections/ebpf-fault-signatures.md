@@ -23,29 +23,14 @@ The journal-only Intel Xe and IDPF rules are outside this eBPF set.
 
 ## Build, load, and check
 
-On the signing machine:
+`./release.sh prepare` builds the fault rules and includes their manifests
+in the unified release catalog. The tagged workflow attests that catalog.
+Install the verified application archive, or apply its rule archive with
+`sudo kernox-manage update PATH_TO_RULE_ARCHIVE`.
 
-```sh
-./build.sh
-./build.sh bundle --ebpf-faults --sign "$SIGNER_FINGERPRINT" "$PUBLIC_KEYRING"
-```
-
-Install the updated daemon with `sudo ./manage.sh install` if trust is already
-configured, or pass the verified public keyring for a fresh install. Verify
-and load the five packages:
-
-```sh
-sudo ./manage.sh load --check bundle-output/fault-signatures
-sudo ./manage.sh load bundle-output/fault-signatures
-./manage.sh status
-```
-
-Expect five **Signed alert** entries in **Alert rules**, in addition to any approved
-rules already active. This count is independent of whether any fault matched.
-Neither KASAN nor a journal watcher is required for these five signatures.
-To package them with the existing signed alerts, use
-`./build.sh release --ebpf-faults "$PUBLIC_KEYRING"`. This archive includes
-eBPF alert bundles and omits journal rules and prevention policies.
+Expect five **Signed alert** entries in **Alert rules** in addition to the
+other approved rules. Attachment does not show whether any fault matched.
+These five signatures require neither KASAN nor a journal watcher.
 
 ## Verification limits
 

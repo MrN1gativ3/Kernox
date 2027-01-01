@@ -16,8 +16,9 @@ packaged installer uses systemd, and rule coverage depends on kernel features.
 
 ## Install
 
-**The application archive installs Kernox and its bundled signed rules in one step.**
-It already includes the compiled binaries and the public verification key.
+**The application archive installs Kernox and its bundled rules in one step.**
+Use the verification instructions for the release you download. The new
+attested release workflow is [in progress](#v2-roadmap).
 
 ### Download and verify
 
@@ -36,8 +37,10 @@ sha256sum --check --ignore-missing kernox-VERSION-ARCH-SHA256SUMS
 
 ### Install the app and rules
 
-After the application archive shows **OK**, extract it into a fresh directory.
-Run this from the extracted `Kernox` folder.
+Before running the installer as administrator, follow the
+[release verification guide](packaging/release-install.md#verify-the-release).
+Then extract the verified archive into a fresh directory and run the installer
+from the extracted `Kernox` folder.
 
 ```sh
 sudo ./manage.sh install
@@ -75,7 +78,7 @@ directly to the installed updater.
 sudo kernox-manage update ~/Downloads/kernox-VERSION-ARCH-rules.tar.gz
 ```
 
-Kernox verifies the signatures with its installed key. New alert rules load
+Kernox verifies the attested catalog with its installed trust policy. New alert rules load
 while the daemon is running. A higher signed version of an existing rule
 briefly restarts the alert service. Kernox restores the previous rule set
 if the new set fails to attach. Scoped prevention profiles follow their own
@@ -85,7 +88,7 @@ approval flow. [Prevention scope guide](detections/scoped-prevention.md)
 
 Download and verify the new **application archive**, then extract it into a
 fresh directory. Run `sudo ./manage.sh install` from the new `Kernox` folder.
-The installer reuses the trusted key and applies the bundled signed rules.
+The installer reuses the installed trust and applies the bundled verified rules.
 
 ## Check status
 
@@ -110,7 +113,7 @@ Run `sudo kernox-manage uninstall` to remove the application and panel integrati
 This keeps the installed trust settings, bundles, and saved alert history.
 
 For a clean reinstall, run `sudo kernox-manage uninstall --purge`. This also deletes
-the installed public keyrings, approved alert bundles, prevention bundle,
+the installed verification roots, approved alert bundles, prevention bundle,
 configuration, and alert history. Move workloads out of the prevention
 cgroup before purging so it can be removed. Files in your source checkout
 or downloads and entries in the system journal remain available.
@@ -155,13 +158,14 @@ traffic, so this is telemetry with no CVE verdict or dashboard alert.
 
 ![Kernox architecture flowchart showing signed-rule verification, the eBPF alert path, scoped prevention, and the passive network sensor](./assets/kernox-architecture.png)
 
-1. A bundle contains an eBPF object and a signed manifest. The manifest binds
+1. A bundle contains an eBPF object and a manifest. The manifest binds
    the rule ID, version, mode, event ABI, object digest, and any supplied
    descriptions.
-2. The daemon verifies the OpenPGP signature against the installed keyring and
-   compares the object's SHA-256 digest before attaching it. A failed batch
-   leaves previously active rules in place. Accepted packages are saved so
-   the service can restore them on startup.
+2. For attested releases, the daemon verifies the catalog against the
+   approved GitHub release workflow, checks the manifest against the catalog,
+   and compares the object's SHA-256 digest before attaching it. A failed batch
+   leaves previously active rules in place. Accepted packages are saved for
+   startup and verified again.
 3. Probes send matching events through a ring buffer. The daemon retains the
    latest 16 alerts in `/var/lib/kernox/alerts.v2` and keeps routine telemetry
    in memory. Alert details can include event time, rule evidence, and
@@ -190,8 +194,8 @@ daemon actually loaded. The dashboard and alerts stay on that machine.
 The daemon rejects retired review bundles, and the installer skips them
 when restoring approved rules.
 
-A signature authenticates the bundle and its metadata. Maintainers review
-the eBPF code and keep the private signing key on the signing machine. An
+A release attestation binds the catalog to the approved build workflow.
+Maintainers still review the eBPF code and validate supported workloads. An
 alert records the condition that matched. Confirming exploitation requires
 additional evidence.
 
@@ -202,6 +206,10 @@ and the [packaging guide](packaging/README.md) for maintainer builds.
 
 ### In progress
 
+- **Keyless release verification.** GitHub Actions attests the application
+  archive and rule catalog. The installer and updater verify those attestations
+  without requiring users to import a maintainer key. The first tagged release
+  and clean-VM installation still need end-to-end verification.
 - **Release validation.** Verify a clean install from GitHub, a signed rule-only
   update, and recovery from a failed rule attachment. Document supported Linux
   distributions and kernel configurations.
@@ -241,15 +249,13 @@ then build as a regular user.
 ./build.sh
 ```
 
-To install a source build with publisher-signed rules, pass the rule archive
-from the matching release to the installer.
+To install a source build with publisher rules, use the matching attested rule
+archive and obtain verification roots using the
+[release verification guide](packaging/release-install.md#verify-the-release).
 
 ```sh
-sudo ./manage.sh install --bundles /path/to/kernox-VERSION-ARCH-rules.tar.gz /path/to/verified-public.gpg
+sudo ./manage.sh install --attestation-roots "$roots" --bundles /path/to/kernox-VERSION-ARCH-rules.tar.gz
 ```
-
-For locally signed rules, the installer discovers `bundle-output/signatures/`
-or `bundle-output/unified/` in the checkout.
 
 ## Create a detection
 
@@ -260,19 +266,9 @@ its manifest version before signing.
 
 ## Package a release
 
-Set the release version in [src/version.h](src/version.h). On the signing
-machine, set `SIGNER_FINGERPRINT` and `PUBLIC_KEYRING`, then run the release script.
-
-```sh
-./release.sh
-```
-
-The script builds, signs, and packages Kernox. Use
-`./release.sh --with-prevention` for a unified release with opt-in prevention.
-
-Upload the **application archive**, **rule archive**, and **SHA-256 checksum file**
-from `release-staging/` to the same GitHub release. The rule archive serves
-existing installations.
+Set the release version in [src/version.h](src/version.h) and tag the reviewed
+commit. The release workflow builds and tests Kernox, attests the catalog,
+and collects the application archive, rule update, and verification files.
 [Maintainer packaging guide](packaging/README.md#package-a-release)
 
 See [Contributing](CONTRIBUTING.md) for development guidelines.

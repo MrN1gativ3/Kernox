@@ -2,10 +2,10 @@
 Description=Kernox signed alert sensors
 After=local-fs.target
 ConditionPathExists=/etc/kernox/service.conf
-ConditionPathExists=/etc/kernox/maintainers.gpg
 
 [Service]
 Type=exec
+Environment=PACKAGE_TRUST=/etc/kernox/maintainers.gpg
 EnvironmentFile=/etc/kernox/service.conf
 RuntimeDirectory=kernox
 RuntimeDirectoryMode=0755
@@ -13,7 +13,7 @@ StateDirectory=kernox
 StateDirectoryMode=0700
 ExecStartPre=/usr/bin/install -d -m 0700 /run/kernox/control
 ExecStartPre=/usr/bin/install -d -m 0750 -g ${DASHBOARD_GROUP} /run/kernox/dashboard
-ExecStart=/usr/local/bin/kernox daemon /run/kernox/control /etc/kernox/maintainers.gpg /run/kernox/dashboard /var/lib/kernox
+ExecStart=/usr/local/bin/kernox daemon /run/kernox/control ${PACKAGE_TRUST} /run/kernox/dashboard /var/lib/kernox
 ExecStartPost=/usr/local/bin/kernox-sync --startup
 NoNewPrivileges=true
 

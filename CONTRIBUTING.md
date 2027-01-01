@@ -10,5 +10,5 @@ Include a positive fixture based on documented evidence and benign look-alikes
 that produce zero alerts. Run `./build.sh test` and report whether
 you verified a synthetic match, live attachment, or live alert delivery.
 
-Keep signing keys, local bundles, build outputs, and saved alert history out
-of submissions. Production signing is a separate maintainer step.
+Keep local bundles, build outputs, and saved alert history out of submissions.
+The protected release workflow attests reviewed release catalogs.

@@ -166,7 +166,7 @@ static void usage(FILE *out)
 {
     fputs("Usage:\n"
           "  kernox exposure " KTLS_CVE " [--ubuntu-source RELEASE SOURCE]\n"
-          "  kernox verify-package ALERT_KEYRING PACKAGE_DIR [--identity]\n"
+          "  kernox verify-package TRUST_FILE PACKAGE_DIR [--identity]\n"
           "  kernox integrity --sha256 DIGEST PATH\n", out);
     daemon_usage(out);
 }

@@ -13,6 +13,10 @@
 #include "package.h"
 #include "scope_profiles.h"
 
+#ifndef KERNOX_ATTESTATION_VERIFIER
+#define KERNOX_ATTESTATION_VERIFIER "/usr/bin/gh"
+#endif
+
 static ssize_t read_bounded(int fd, void *buffer, size_t capacity)
 {
     struct stat info;
@@ -53,9 +57,19 @@ int read_package(const char *directory, struct package *package)
     if (fd < 0)
         return -1;
     memset(package, 0, sizeof(*package));
-    int error = read_member(fd, "manifest", package->manifest, sizeof(package->manifest),
+    struct stat proof;
+    int error = 0;
+    if (!fstatat(fd, "attestation.jsonl", &proof, AT_SYMLINK_NOFOLLOW)) {
+        package->attested = 1;
+        if (!fstatat(fd, "manifest.sig", &proof, AT_SYMLINK_NOFOLLOW) || errno != ENOENT)
+            error = -1;
+    } else if (errno != ENOENT) {
+        error = -1;
+    }
+    error = error || read_member(fd, "manifest", package->manifest, sizeof(package->manifest),
                             &package->manifest_size) ||
-                read_member(fd, "manifest.sig", package->signature, sizeof(package->signature),
+                read_member(fd, package->attested ? "attestation.jsonl" : "manifest.sig", package->signature,
+                            package->attested ? MAX_ATTESTATION : MAX_LEGACY_SIGNATURE,
                             &package->signature_size) ||
                 read_member(fd, "sensor.bpf.o", package->object, sizeof(package->object),
                             &package->object_size);
@@ -100,6 +114,9 @@ int open_keyring(const char *path)
 
 static int good_signature(int keyring, const struct package *package)
 {
+    unsigned char first;
+    if (pread(keyring, &first, 1, 0) != 1 || (first == '{') != package->attested)
+        return 0;
     int manifest = package->catalog_size ?
         sealed_bytes("kernox-catalog", package->catalog, package->catalog_size) :
         sealed_bytes("kernox-manifest", package->manifest, package->manifest_size);
@@ -119,9 +136,23 @@ static int good_signature(int keyring, const struct package *package)
                 fcntl(keyring, F_SETFD, 0) < 0 || fcntl(manifest, F_SETFD, 0) < 0 ||
                 fcntl(signature, F_SETFD, 0) < 0)
                 _exit(127);
-            char *const args[] = { "gpgv", "--keyring", keys_path, signature_path, manifest_path, NULL };
-            char *const env[] = { "LC_ALL=C", NULL };
-            execve("/usr/bin/gpgv", args, env);
+            char *const env[] = {
+                "LC_ALL=C", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_TELEMETRY=false", NULL,
+            };
+            if (package->attested) {
+                char *const args[] = {
+                    "timeout", "-k", "1s", "15s", KERNOX_ATTESTATION_VERIFIER,
+                    "attestation", "verify", manifest_path, "--bundle", signature_path,
+                    "--custom-trusted-root", keys_path, "--repo", "MrN1gativ3/Kernox",
+                    "--cert-identity-regex",
+                    "^https://github[.]com/MrN1gativ3/Kernox/[.]github/workflows/release[.]yml@refs/tags/v[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.-]+)?$",
+                    "--deny-self-hosted-runners", NULL,
+                };
+                execve("/usr/bin/timeout", args, env);
+            } else {
+                char *const args[] = { "gpgv", "--keyring", keys_path, signature_path, manifest_path, NULL };
+                execve("/usr/bin/gpgv", args, env);
+            }
             _exit(127);
         }
         if (pid > 0) {
@@ -195,7 +226,9 @@ const char *verify_package(int keyring, const struct package *package,
 {
     if (!package->manifest_size || package->manifest_size >= MAX_MANIFEST ||
         !package->object_size || package->object_size > MAX_OBJECT ||
-        !package->signature_size || package->signature_size > MAX_SIGNATURE ||
+        !package->signature_size ||
+        package->signature_size > (package->attested ? MAX_ATTESTATION : MAX_LEGACY_SIGNATURE) ||
+        (package->attested && !package->catalog_size) ||
         package->catalog_size > MAX_CATALOG)
         return "invalid package sizes";
 
@@ -301,7 +334,7 @@ int read_verified_package(const char *key_path, const char *directory, enum pack
 {
     int keyring = open_keyring(key_path);
     if (keyring < 0) {
-        fputs("Cannot snapshot trusted public keyring\n", stderr);
+        fputs("Cannot snapshot trusted verification material\n", stderr);
         return 1;
     }
     const char *error = read_package(directory, package) ? "missing or invalid package member" :

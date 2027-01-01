@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "LICENSE", "manage.sh", "build/kernox", "build/kernox-dashboard",
     "build/kernox-network",
-    "tools/kernox-sync", "tools/kernox-exposure",
+    "tools/kernox-sync", "tools/kernox-exposure", "tools/kernox-module-policy",
     "detections/exposure.tsv", "desktop/local.kernox.Dashboard.desktop.in",
     "assets/kernox.svg", "packaging/kernox.service",
     "packaging/desktop-session.sh", "packaging/runtime-deps.sh",
@@ -24,7 +24,7 @@ FILES = (
 )
 
 
-def create_release(keyring, source, output, fault_bundles=None, prevention=None):
+def create_release(keyring, source, output, fault_bundles=None, prevention=None, attested=False):
     # Reuse sync's bounds, no-follow snapshot and verified identity checks.
     sync = runpy.run_path(str(ROOT / "tools/kernox-sync"))
     sources = sync["directories"](source)
@@ -53,8 +53,12 @@ def create_release(keyring, source, output, fault_bundles=None, prevention=None)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / path, target)
         shutil.copyfile(ROOT / "packaging/release-install.md", release / "README.md")
-        public_key = release / "packaging/release-maintainers.gpg"
-        sync["stage_public_key"](keyring, public_key)
+        if attested:
+            (release / "packaging/release-keyless").touch()
+            trust = keyring
+        else:
+            trust = release / "packaging/release-maintainers.gpg"
+            sync["stage_public_key"](keyring, trust)
 
         bundles = release / "bundles"
         bundles.mkdir()
@@ -62,15 +66,17 @@ def create_release(keyring, source, output, fault_bundles=None, prevention=None)
         for index, path in enumerate(sources, 1):
             target = bundles / str(index)
             sync["snapshot"](path, target)
+            if attested and not (target / "attestation.jsonl").is_file():
+                raise ValueError("an attested release requires a catalog attestation for every rule")
             staged.append(target)
         # Verify with the exact CLI and bundle bytes shipped in the archive.
-        options = argparse.Namespace(kernox=str(release / "build/kernox"), keyring=str(public_key))
+        options = argparse.Namespace(kernox=str(release / "build/kernox"), keyring=str(trust))
         sync["verified"](options, staged)
         if prevention is not None:
             guard = release / "build/kernox-ktls-guard"
             shutil.copy(ROOT / "build/kernox-ktls-guard", guard)
             shutil.copy(ROOT / "packaging/kernox-prevention@.service", release / "packaging/")
-            evidence = ("catalog", "manifest.sig")
+            evidence = ("catalog", "attestation.jsonl" if attested else "manifest.sig")
             catalog = tuple((staged[0] / name).read_bytes() for name in evidence)
             if any(tuple((path / name).read_bytes() for name in evidence) != catalog for path in staged):
                 raise ValueError("All unified alert bundles must carry the same signature")
@@ -82,7 +88,7 @@ def create_release(keyring, source, output, fault_bundles=None, prevention=None)
                 if tuple((target / name).read_bytes() for name in evidence) != catalog:
                     raise ValueError("Alert and prevention bundles must carry the same signature")
                 profile = subprocess.run(
-                    [guard, "--verify-package", public_key, target, "--identity"],
+                    [guard, "--verify-package", trust, target, "--identity"],
                     text=True, capture_output=True, timeout=30, check=True,
                 ).stdout.strip()
                 if profile in profiles:
@@ -119,15 +125,16 @@ def create_release(keyring, source, output, fault_bundles=None, prevention=None)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("keyring", type=Path, help="public verification keyring to include in the installer")
+    parser.add_argument("trust", type=Path, help="trusted verification roots")
     parser.add_argument("bundles", type=Path, help="directory containing ready-to-release signed bundles")
     parser.add_argument("output", type=Path, help="new archive path in an existing directory")
     parser.add_argument("--ebpf-faults", type=Path, help="additional signed eBPF alert packages")
     parser.add_argument("--prevention", type=Path, help="prevention packages covered by the same signed catalog")
+    parser.add_argument("--attested", action="store_true", help="package a GitHub-attested release")
     args = parser.parse_args()
     try:
-        rules, checksums = create_release(args.keyring.absolute(), args.bundles, args.output.absolute(),
-                                          args.ebpf_faults, args.prevention)
+        rules, checksums = create_release(args.trust.absolute(), args.bundles, args.output.absolute(),
+                                          args.ebpf_faults, args.prevention, args.attested)
     except subprocess.CalledProcessError as error:
         print(error.stderr.strip() or "Package verification failed", file=sys.stderr)
         return 1

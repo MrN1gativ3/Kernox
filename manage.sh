@@ -4,7 +4,7 @@ set -eu
 usage() {
     cat <<'HELP'
 Usage: manage.sh COMMAND [ARGS]
-  install [--with-prevention | --prevention-bundle DIRECTORY] [--bundles RULE_ARCHIVE_OR_DIRECTORY] [PUBLIC_KEYRING]
+  install [--attestation-roots ROOTS] [--with-prevention | --prevention-bundle DIRECTORY] [--bundles RULE_ARCHIVE_OR_DIRECTORY]
   update [RULE_ARCHIVE_OR_DIRECTORY]
   load [--check] [RULE_ARCHIVE_OR_DIRECTORY]
   load [--check] --prevention [BUNDLE_DIRECTORY]
@@ -13,6 +13,14 @@ Usage: manage.sh COMMAND [ARGS]
   status [--events | --signatures]
   uninstall [--purge]
 HELP
+}
+
+package_trust() {
+    if [ -e "$1/attestation-roots.jsonl" ] || [ -L "$1/attestation-roots.jsonl" ]; then
+        printf '%s\n' "$1/attestation-roots.jsonl"
+    else
+        printf '%s\n' "$1/maintainers.gpg"
+    fi
 }
 
 check_config_directory() (
@@ -95,8 +103,8 @@ prevention_bundle_command() (
     root=$1 prevention_bundle=$2 guard=$3 check=$4 alerts=${5:-}
     config_dir="$root/etc/kernox"
     check_config_directory "$config_dir"
-    if [ ! -s "$config_dir/maintainers.gpg" ] || [ ! -s "$config_dir/service.conf" ]; then
-        echo 'Supply the verified public keyring for the first install.' >&2
+    if [ ! -s "$(package_trust "$config_dir")" ] || [ ! -s "$config_dir/service.conf" ]; then
+        echo 'Install with verified release trust before loading prevention rules.' >&2
         exit 1
     fi
     check_prevention_allowlist "$config_dir/prevention.allow"
@@ -118,7 +126,8 @@ import tempfile
 config, source, guard, check, root, alerts, sync_tool = sys.argv[1:]
 config, source = Path(config), Path(source)
 sync = runpy.run_path(sync_tool)
-keyring = config / "maintainers.gpg"
+roots = config / "attestation-roots.jsonl"
+keyring = roots if os.path.lexists(roots) else config / "maintainers.gpg"
 allowlist = config / "prevention.allow"
 store = config / "prevention"
 if source.is_symlink():
@@ -145,7 +154,8 @@ try:
                 sync["snapshot"](package, reference)
                 subprocess.run(["build/kernox", "verify-package", keyring, reference],
                                check=True, stdout=subprocess.DEVNULL)
-                evidence = tuple((reference / file).read_bytes() for file in ("catalog", "manifest.sig"))
+                proof = "attestation.jsonl" if (reference / "attestation.jsonl").is_file() else "manifest.sig"
+                evidence = (proof, (reference / "catalog").read_bytes(), (reference / proof).read_bytes())
                 if expected and evidence != expected:
                     raise ValueError("All alert packages must share the same signed catalog")
                 expected = evidence
@@ -155,7 +165,8 @@ try:
         for index, package in enumerate(paths):
             staged = work / str(index)
             sync["snapshot"](package, staged)
-            if expected and tuple((staged / file).read_bytes() for file in ("catalog", "manifest.sig")) != expected:
+            if expected and (expected[0], (staged / "catalog").read_bytes(),
+                             (staged / expected[0]).read_bytes()) != expected:
                 raise ValueError("Alert and prevention packages must share the same signed catalog")
             profile = verify(staged)
             if not re.fullmatch(r"[a-z0-9-]{1,63}", profile) or profile in candidates:
@@ -253,6 +264,15 @@ revoke_prevention() (
 install_command() (
 prevention=
 prevention_bundle=
+roots=
+keyless=no
+if [ "${1:-}" = --attestation-roots ]; then
+    if [ "$#" -lt 2 ]; then usage >&2; exit 2; fi
+    roots=$(realpath -e -- "$2")
+    keyless=yes
+    shift 2
+fi
+if [ -f packaging/release-keyless ]; then keyless=yes; fi
 case "${1:-}" in
     --with-prevention)
         prevention=1
@@ -296,6 +316,9 @@ elif [ "$(id -u)" -ne 0 ]; then
 fi
 
 # Released bundles sit beside the installer. The staging path never starts a service.
+if [ -e "$root/etc/kernox/attestation-roots.jsonl" ] || [ -L "$root/etc/kernox/attestation-roots.jsonl" ]; then
+    keyless=yes
+fi
 unified_alerts=
 if [ -z "$prevention_bundle" ] && [ -z "$bundles" ]; then
     if [ -d ./bundles ] && [ -d ./prevention-bundles ]; then
@@ -319,12 +342,21 @@ elif [ -z "$bundles" ] && [ -z "$root" ] && [ -d ./bundle-output/signatures ]; t
     bundles=$(realpath -- ./bundle-output/signatures)
 fi
 
-if [ -n "$bundles" ] && [ "$#" -eq 0 ] &&
+if [ "$keyless" = yes ] && [ "$#" -ne 0 ]; then
+    echo 'Attested releases use GitHub verification roots.' >&2
+    exit 2
+fi
+if [ "$keyless" = yes ] && [ -e "$root/etc/kernox/maintainers.gpg" ] &&
+    [ ! -e "$root/etc/kernox/attestation-roots.jsonl" ]; then
+    echo 'This system has a legacy trust installation. Use a clean VM to test the attested release.' >&2
+    exit 2
+fi
+if [ "$keyless" = no ] && [ -n "$bundles" ] && [ "$#" -eq 0 ] &&
     [ ! -e "$root/etc/kernox/maintainers.gpg" ] && [ ! -L "$root/etc/kernox/maintainers.gpg" ] &&
     [ -f packaging/release-maintainers.gpg ]; then
     set -- packaging/release-maintainers.gpg
 fi
-if [ -n "$bundles" ] && [ "$#" -eq 0 ] &&
+if [ "$keyless" = no ] && [ "$#" -eq 0 ] && [ -n "$bundles" ] &&
     { [ ! -s "$root/etc/kernox/maintainers.gpg" ] || [ ! -s "$root/etc/kernox/service.conf" ]; }; then
     echo 'Supply a verified public keyring for the first bundle install' >&2
     exit 2
@@ -341,24 +373,75 @@ if [ -n "$prevention" ]; then
     }
 fi
 if [ -z "$root" ]; then
-    if [ -n "$prevention" ]; then
-        sh packaging/runtime-deps.sh --with-prevention build/kernox build/kernox-dashboard \
-            build/kernox-network build/kernox-ktls-guard
-    else
-        sh packaging/runtime-deps.sh build/kernox build/kernox-dashboard build/kernox-network
-    fi
+    guard=
+    if [ -n "$prevention" ]; then guard=build/kernox-ktls-guard; fi
+    sh packaging/runtime-deps.sh "--trust=$keyless" ${prevention:+--with-prevention} build/kernox build/kernox-dashboard \
+        build/kernox-network ${guard:+"$guard"}
 fi
-test -x /usr/bin/gpgv
+if [ "$keyless" = no ]; then test -x /usr/bin/gpgv; fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 config_dir="$root/etc/kernox"
-if [ "$#" -eq 1 ] || [ -n "$prevention" ]; then
+if [ "$keyless" = yes ] || [ "$#" -eq 1 ] || [ -n "$prevention" ]; then
     check_config_directory "$config_dir"
 fi
-if [ -n "$bundles" ] && [ "$#" -eq 0 ]; then
+if [ "$keyless" = no ] && [ -n "$bundles" ] && [ "$#" -eq 0 ]; then
     tools/kernox-sync --check --kernox build/kernox --keyring "$config_dir/maintainers.gpg" -- "$bundles"
 fi
-if [ "$#" -eq 1 ]; then
+if [ "$keyless" = yes ]; then
+    trust="$config_dir/attestation-roots.jsonl"
+    if [ -L "$trust" ]; then
+        echo 'Expected a regular attestation trust file.' >&2
+        exit 1
+    fi
+    if [ -n "$roots" ]; then
+        python3 -B - "$roots" "$work/attestation-roots.jsonl" <<'PYTHON'
+from pathlib import Path
+import runpy
+import sys
+read_trust = runpy.run_path("tools/kernox-sync")["read_trust_file"]
+try:
+    Path(sys.argv[2]).write_bytes(read_trust(sys.argv[1]))
+except (OSError, ValueError) as error:
+    sys.exit(f"Invalid verification roots: {error}")
+PYTHON
+    elif [ -f "$trust" ]; then
+        cp -- "$trust" "$work/attestation-roots.jsonl"
+    elif [ -z "$root" ]; then
+        env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
+            GH_CONFIG_DIR="$work/gh" GH_PROMPT_DISABLED=1 GH_TELEMETRY=false \
+            /usr/bin/gh attestation trusted-root --hostname github.com > "$work/attestation-roots.jsonl"
+    else
+        echo 'Staged attested installs require --attestation-roots.' >&2
+        exit 2
+    fi
+    if [ "$(head -c 1 "$work/attestation-roots.jsonl")" != '{' ] ||
+        [ "$(wc -c < "$work/attestation-roots.jsonl")" -gt 65536 ]; then
+        echo 'Expected bounded GitHub CLI trusted roots in JSONL format.' >&2
+        exit 2
+    fi
+    if [ -n "$bundles" ]; then
+        tools/kernox-sync --check --kernox build/kernox --trust "$work/attestation-roots.jsonl" -- "$bundles"
+    fi
+    if [ ! -d "$config_dir" ]; then mkdir -p "$root/etc"; mkdir -m 0700 "$config_dir"; fi
+    config="$config_dir/service.conf"
+    if [ -L "$config" ] || { [ -e "$config" ] && [ ! -f "$config" ]; }; then
+        echo 'Expected a regular Kernox service configuration.' >&2
+        exit 1
+    fi
+    if [ ! -s "$config" ]; then
+        if [ -n "$root" ]; then dashboard_gid=$(id -g); else
+            case "${SUDO_UID:-}" in ''|*[!0-9]*|0) echo 'Run first install with sudo from your desktop account.' >&2; exit 2 ;; esac
+            dashboard_gid=$(id -g -- "$SUDO_UID")
+        fi
+        printf 'DASHBOARD_GROUP=%s\n' "$dashboard_gid" > "$work/service.conf"
+    else
+        sed '/^PACKAGE_TRUST=/d' "$config" > "$work/service.conf"
+    fi
+    printf 'PACKAGE_TRUST=/etc/kernox/attestation-roots.jsonl\n' >> "$work/service.conf"
+    install -m 0600 "$work/attestation-roots.jsonl" "$trust"
+    install -m 0644 "$work/service.conf" "$config"
+elif [ "$#" -eq 1 ]; then
     python3 -B - "$1" "$work/maintainers.gpg" <<'PY'
 from pathlib import Path
 import runpy
@@ -417,7 +500,8 @@ retire_journal_rules "$root"
 mkdir -p "$root/usr/local/bin" "$root/usr/local/share/kernox" \
     "$root/usr/local/share/applications" "$root/usr/local/share/icons/hicolor/scalable/apps" \
     "$root/etc/systemd/system"
-install -m 0755 build/kernox build/kernox-dashboard build/kernox-network tools/kernox-sync tools/kernox-exposure "$root/usr/local/bin/"
+install -m 0755 build/kernox build/kernox-dashboard build/kernox-network tools/kernox-sync tools/kernox-exposure \
+    tools/kernox-module-policy "$root/usr/local/bin/"
 install -m 0755 manage.sh "$root/usr/local/share/kernox/manage.sh"
 ln -sfnT ../share/kernox/manage.sh "$root/usr/local/bin/kernox-manage"
 install -d "$root/usr/local/share/kernox/packaging"
@@ -444,7 +528,7 @@ if [ -z "$root" ]; then
     sh packaging/notify-desktop.sh install || echo 'Could not update the GNOME panel preference.' >&2
 fi
 echo 'Kernox files installed.'
-if [ ! -s "$root/etc/kernox/maintainers.gpg" ] || [ ! -s "$root/etc/kernox/service.conf" ]; then
+if [ ! -s "$(package_trust "$root/etc/kernox")" ] || [ ! -s "$root/etc/kernox/service.conf" ]; then
     echo 'Before starting the service, configure explicit signer trust.'
 elif [ -z "$root" ]; then
     # Reload the installed binary and restore the signed approved set enabled.
@@ -527,9 +611,9 @@ if [ -n "$prevention" ]; then
     exit 0
 fi
 sync_tool="$root/usr/local/bin/kernox-sync"
-keyring="$root/etc/kernox/maintainers.gpg"
+keyring=$(package_trust "$root/etc/kernox")
 if [ ! -x "$sync_tool" ] || [ ! -s "$keyring" ]; then
-    echo 'Install Kernox and configure the trusted maintainer keyring before loading rules.' >&2
+    echo 'Install Kernox and configure release verification before loading rules.' >&2
     exit 1
 fi
 if [ -n "$check" ]; then
@@ -572,7 +656,7 @@ signature_status() (
         [ -d "$batch" ] || continue
         found=yes
         "$root/usr/local/bin/kernox-sync" --check --kernox "$root/usr/local/bin/kernox" \
-            --keyring "$config_dir/maintainers.gpg" -- "$batch" || result=1
+            --trust "$(package_trust "$config_dir")" -- "$batch" || result=1
     done
     if [ -z "$found" ]; then echo 'No approved alert bundles.'; fi
 
@@ -581,7 +665,7 @@ signature_status() (
     if [ -f "$config_dir/prevention.allow" ]; then
         while IFS= read -r id; do
             case "$id" in ''|*[!a-z0-9-]*) continue ;; esac
-            "$root/usr/local/bin/kernox-ktls-guard" --verify-package "$config_dir/maintainers.gpg" \
+            "$root/usr/local/bin/kernox-ktls-guard" --verify-package "$(package_trust "$config_dir")" \
                 "$config_dir/prevention/$id" || result=1
         done < "$config_dir/prevention.allow"
     else
@@ -630,7 +714,7 @@ retire_ktls_prevention "$root"
 retire_journal_rules "$root"
 rm -f -- "$root/usr/local/bin/kernox" "$root/usr/local/bin/kernox-dashboard" \
     "$root/usr/local/bin/kernox-network" \
-    "$root/usr/local/bin/kernox-sync" "$root/usr/local/bin/kernox-exposure" \
+    "$root/usr/local/bin/kernox-sync" "$root/usr/local/bin/kernox-exposure" "$root/usr/local/bin/kernox-module-policy" \
     "$root/usr/local/bin/kernox-ktls-guard" \
     "$root/usr/local/share/kernox/exposure.tsv" \
     "$root/usr/local/share/applications/local.kernox.Dashboard.desktop" \

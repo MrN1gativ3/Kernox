@@ -22,8 +22,10 @@
 #include "prevention_allowlist.h"
 #include "web_shell_history.h"
 
-enum { REQUEST_DASHBOARD = 1, REQUEST_LOAD, REQUEST_EVENTS, REQUEST_SNAPSHOT,
+/* The attested load packet changed. Keep older read-only clients compatible. */
+enum { REQUEST_DASHBOARD = 1, REQUEST_EVENTS = 3, REQUEST_SNAPSHOT,
        REQUEST_RULES, REQUEST_ENABLE, REQUEST_DISABLE, REQUEST_INVENTORY,
+       REQUEST_LOAD,
        MAX_ALERTS = 16, MAX_EVENTS = 32 };
 struct request { uint32_t operation, count; };
 struct response { int ok; char text[32768]; };
@@ -690,7 +692,7 @@ static int run_daemon(const char *directory, const char *key_path, const char *d
 
     state.keyring = open_keyring(key_path);
     if (state.keyring < 0) {
-        fputs("Cannot snapshot trusted public keyring\n", stderr);
+        fputs("Cannot snapshot trusted verification material\n", stderr);
         goto cleanup;
     }
 
@@ -826,7 +828,7 @@ cleanup:
 
 void daemon_usage(FILE *out)
 {
-    fputs("  kernox daemon STATE_DIR TRUSTED_KEYRING DASHBOARD_DIR [ALERT_HISTORY_DIR]\n"
+    fputs("  kernox daemon STATE_DIR TRUST_FILE DASHBOARD_DIR [ALERT_HISTORY_DIR]\n"
           "  kernox load STATE_DIR PACKAGE_DIR [PACKAGE_DIR ...]\n"
           "  kernox dashboard DASHBOARD_DIR [--snapshot]\n"
           "  kernox events DASHBOARD_DIR\n"

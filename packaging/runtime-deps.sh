@@ -2,7 +2,7 @@
 set -efu
 
 missing_tools() {
-    for utility in python3 gpg gpgv flock runuser; do
+    for utility in python3 flock runuser $verification_tools; do
         command -v "$utility" >/dev/null 2>&1 || printf '%s\n' "$utility"
     done
     if [ "$prevention" = yes ] && ! command -v pkexec >/dev/null 2>&1; then
@@ -24,7 +24,7 @@ missing_libraries() {
 
 apt_package() {
     case "$1" in
-        python3|gpg|gpgv|pkexec) set -- "$1" ;;
+        python3|gpg|gpgv|gh|pkexec) set -- "$1" ;;
         flock|runuser) set -- util-linux ;;
         libcrypto.so.4|libssl.so.4) set -- libssl4 ;;
         libcrypto.so.3|libssl.so.3) set -- libssl3t64 libssl3 ;;
@@ -70,7 +70,7 @@ install_dependencies() (
     elif command -v dnf >/dev/null 2>&1; then
         for utility in $tools; do
             case "$utility" in
-                python3) set -- "$@" python3 ;;
+                python3|gh) set -- "$@" "$utility" ;;
                 gpg|gpgv) set -- "$@" gnupg2 ;;
                 flock|runuser) set -- "$@" util-linux ;;
                 pkexec) set -- "$@" /usr/bin/pkexec ;;
@@ -92,6 +92,11 @@ install_dependencies() (
 )
 
 prevention=no
+verification_tools='gpg gpgv'
+case "${1:-}" in
+    --trust=yes) verification_tools=gh; shift ;;
+    --trust=no) shift ;;
+esac
 if [ "${1:-}" = --with-prevention ]; then
     prevention=yes
     shift

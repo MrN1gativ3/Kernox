@@ -16,11 +16,33 @@ import tarfile
 import tempfile
 import time
 
-MEMBERS = {"manifest": 511, "manifest.sig": 8192, "sensor.bpf.o": 128 * 1024}
+MEMBERS = {"manifest": 511, "sensor.bpf.o": 128 * 1024}
 MAX_RULES = 16
-PACKAGE_FILES = {**MEMBERS, "catalog": 2048}
+PROOFS = {"manifest.sig": 8192, "attestation.jsonl": 64 * 1024}
+PACKAGE_FILES = {**MEMBERS, **PROOFS, "catalog": 2048}
 MAX_ARCHIVE = MAX_RULES * (sum(PACKAGE_FILES.values()) + 8192) + 16384
 IDENTITY = re.compile(r"([A-Za-z0-9._-]{1,63})\t([1-9][0-9]{0,8})\t(telemetry|privilege|behavior|alert)\t([0-9a-f]{64})")
+RELEASE_REPO = "MrN1gativ3/Kernox"
+RELEASE_IDENTITY = (
+    r"^https://github[.]com/MrN1gativ3/Kernox/[.]github/workflows/release[.]yml"
+    r"@refs/tags/v[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.-]+)?$"
+)
+
+
+def github_attestation(subject, proof, roots):
+    subprocess.run(
+        ["/usr/bin/gh", "attestation", "verify", subject, "--bundle", proof,
+         "--custom-trusted-root", roots, "--repo", RELEASE_REPO,
+         "--cert-identity-regex", RELEASE_IDENTITY, "--deny-self-hosted-runners"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=15,
+        env={"LC_ALL": "C", "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_TELEMETRY": "false"},
+    )
+
+
+def complete_package(path):
+    proofs = [name for name in PROOFS if (path / name).is_file()]
+    return (all((path / name).is_file() for name in MEMBERS) and len(proofs) == 1
+            and (proofs[0] != "attestation.jsonl" or (path / "catalog").is_file()))
 
 
 def cli(args, *command, timeout=70):
@@ -46,14 +68,19 @@ def directories(parent, limit=MAX_RULES):
     return sorted(paths)
 
 
-def stage_public_key(source, destination):
+def read_trust_file(source):
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as key:
         if not stat.S_ISREG(os.fstat(key.fileno()).st_mode):
-            raise ValueError("use a regular public-key export file")
+            raise ValueError("use a regular verification file")
         data = key.read(65537)
     if not 0 < len(data) <= 65536:
-        raise ValueError("public-key export must contain at most 65536 bytes")
+        raise ValueError("verification file must contain at most 65536 bytes")
+    return data
+
+
+def stage_public_key(source, destination):
+    data = read_trust_file(source)
 
     with tempfile.TemporaryDirectory(prefix="kernox-public-key-") as home:
         packets = subprocess.run(
@@ -75,7 +102,7 @@ def snapshot(source, destination):
             try:
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             except FileNotFoundError:
-                if name == "catalog":
+                if name == "catalog" or name in PROOFS:
                     continue
                 raise
             with os.fdopen(fd, "rb") as member:
@@ -88,6 +115,8 @@ def snapshot(source, destination):
                 output.write(data)
                 output.flush()
                 os.fsync(output.fileno())
+        if not complete_package(destination):
+            raise ValueError("expected a manifest, a sensor, and exactly one verification proof")
         sync_directory(destination)
     finally:
         os.close(directory)
@@ -155,7 +184,7 @@ def stage_archive(source, staged):
                 paths.add(target)
             else:
                 raise ValueError("unexpected rule archive member")
-    if not paths or any(not all((path / name).is_file() for name in MEMBERS) for path in paths):
+    if not paths or any(not complete_package(path) for path in paths):
         raise ValueError("no complete signed bundles in rule archive")
     for path in paths:
         sync_directory(path)
@@ -352,11 +381,14 @@ def main():
     operation.add_argument("--check", action="store_true", help="verify bundles and list their identity without loading")
     operation.add_argument("--update", action="store_true", help="also replace older approved versions")
     parser.add_argument("--kernox", default="/usr/local/bin/kernox")
-    parser.add_argument("--keyring", default="/etc/kernox/maintainers.gpg")
+    parser.add_argument("--trust", "--keyring", dest="keyring")
     parser.add_argument("--state", type=Path, default=Path("/var/lib/kernox"))
     parser.add_argument("--control", default="/run/kernox/control")
     parser.add_argument("--dashboard", default="/run/kernox/dashboard")
     args = parser.parse_args()
+    if args.keyring is None:
+        roots = Path("/etc/kernox/attestation-roots.jsonl")
+        args.keyring = str(roots) if os.path.lexists(roots) else "/etc/kernox/maintainers.gpg"
     if args.startup == (args.source is not None):
         parser.error("specify a package directory or --startup")
     try:

@@ -47,7 +47,8 @@ LIBVIRT = {
     "libvirt-rw": "/run/libvirt/kernox-test-sock",
     "other-ro": "/run/kernox-test-sock-ro",
 }
-KEYRING = Path("/etc/kernox/maintainers.gpg")
+ROOTS = Path("/etc/kernox/attestation-roots.jsonl")
+TRUST = ROOTS if os.path.lexists(ROOTS) else Path("/etc/kernox/maintainers.gpg")
 CGROUPS = Path("/sys/fs/cgroup")
 
 
@@ -218,7 +219,7 @@ def check_alerts(kernox, packages, report):
         directory.mkdir(mode=0o700)
     log = report / "daemon.log"
     failed = {}
-    with running([kernox, "daemon", control, KEYRING, status, history], report / "daemon.out", log) as daemon:
+    with running([kernox, "daemon", control, TRUST, status, history], report / "daemon.out", log) as daemon:
         wait_ready(daemon, log, "Kernox daemon ready")
         for rule, package in packages.items():
             try:
@@ -337,7 +338,7 @@ def main():
         ["systemd-detect-virt", "--vm", "--quiet"], check=False,
     ).returncode:
         sys.exit("Use a disposable VM or pass --host to run the scoped test on this machine.")
-    if not KEYRING.is_file() or not (CGROUPS / "cgroup.controllers").is_file():
+    if not TRUST.is_file() or not (CGROUPS / "cgroup.controllers").is_file():
         sys.exit("Install the unified release first and use cgroup v2.")
     release = args.release.resolve(strict=True)
     if release.is_relative_to("/run"):
@@ -363,7 +364,7 @@ def main():
     mode = "host" if args.host else "vm"
     (report / "environment.txt").write_text(f"{command(kernox, '--version')}Kernel {os.uname().release}\nMode {mode}\n")
     results = {}
-    alerts = select_packages(alerts_dir, (kernox, "verify-package", KEYRING), ALERTS, report)
+    alerts = select_packages(alerts_dir, (kernox, "verify-package", TRUST), ALERTS, report)
     try:
         failed = check_alerts(kernox, alerts, report)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -372,7 +373,7 @@ def main():
         results[rule] = f"FAIL {failed[rule]}" if rule in failed else "PASS attached, benign loopback quiet"
 
     prevention = select_packages(
-        prevention_dir, (guard, "--verify-package", KEYRING), PREVENTION, report,
+        prevention_dir, (guard, "--verify-package", TRUST), PREVENTION, report,
     )
     for rule in PREVENTION:
         try:

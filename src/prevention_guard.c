@@ -306,7 +306,7 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--help")) {
         puts("Usage:\n"
-             "  kernox-ktls-guard --verify-package KEYRING PACKAGE_DIR\n"
+             "  kernox-ktls-guard --verify-package TRUST_FILE PACKAGE_DIR\n"
              "  kernox-ktls-guard --protect-listed PROFILE_ID\n"
              "  kernox-ktls-guard --protect-afalg kernox-protect-NAME PACKAGE_DIR\n"
              "  kernox-ktls-guard --protect-feature kernox-protect-NAME PACKAGE_DIR");
@@ -338,7 +338,10 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    const char *keyring = verify_only ? argv[2] : PREVENTION_CONFIG "/maintainers.gpg";
+    const char *roots = PREVENTION_CONFIG "/attestation-roots.jsonl";
+    struct stat trust_info;
+    const char *keyring = verify_only ? argv[2] :
+        lstat(roots, &trust_info) && errno == ENOENT ? PREVENTION_CONFIG "/maintainers.gpg" : roots;
     struct package package;
     struct detection detection;
     if (read_verified_package(keyring, listed ? installed_package : argv[3],

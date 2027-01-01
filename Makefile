@@ -70,13 +70,15 @@ build/filter-test: tests/filter.c $(DETECTION)/ktls.h | build
 build/loopback-test: tests/loopback_events.c $(DETECTION)/report.c $(DETECTION)/report.h $(DETECTION)/ktls.h | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -I$(DETECTION) $< $(DETECTION)/report.c $(LDFLAGS) -o $@
 
-build/kernox-test: $(DAEMON_SOURCES) $(DAEMON_HEADERS) tests/sensor_stub.c | build
+build/kernox-attested-test: CPPFLAGS += -DKERNOX_ATTESTATION_VERIFIER='"$(abspath tests/attestation-verifier.py)"'
+build/kernox-test build/kernox-attested-test: $(DAEMON_SOURCES) $(DAEMON_HEADERS) tests/sensor_stub.c | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc -Idetections -I$(DETECTION) \
 		$(shell $(PKG_CONFIG) --cflags libcrypto) $(DAEMON_SOURCES) tests/sensor_stub.c $(LDFLAGS) \
 		$(shell $(PKG_CONFIG) --libs libcrypto) -o $@
 
-test: all build/filter-test build/loopback-test build/kernox-test build/alert-fixture.bpf.o build/network-test build/fault-signature-test fault-signature-profile-test fault-signatures
+test: all build/filter-test build/loopback-test build/kernox-test build/kernox-attested-test build/alert-fixture.bpf.o build/network-test build/fault-signature-test fault-signature-profile-test fault-signatures
 	sh tests/runtime-deps.sh
+	sh tests/attestation.sh
 	sh tests/uninstall.sh
 	python3 -B tests/exposure.py
 	python3 -B tests/module_policy.py
