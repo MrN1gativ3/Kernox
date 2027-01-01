@@ -10,7 +10,7 @@ dashboard and support workload-scoped protections while patches are pending.
 
 [Install](#install) · [Update rules](#update-rules) · [Upgrade Kernox](#upgrade-kernox) ·
 [Check status](#check-status) · [Uninstall](#uninstall) · [Architecture](#architecture) ·
-[Build from source](#build-from-source) · [Package a release](#package-a-release)
+[v2 roadmap](#v2-roadmap) · [Build from source](#build-from-source) · [Package a release](#package-a-release)
 
 ## Install
 
@@ -146,22 +146,9 @@ traffic, so this is telemetry with no CVE verdict or dashboard alert.
 
 ## Architecture
 
-```text
-Signed bundle                 Installed maintainer public keyring
-      |                                      |
-      +--------> manage.sh load / kernox-sync <-----+
-                          |
-                   Local admin socket
-                          |
-                    Kernox daemon
-                   /             \
-       libbpf attaches            Local read-only status socket
-        verified probes                  |
-              |                      CLI and GTK
-       Linux kernel hooks
-              |
-       Events via ring buffer -----> Kernox daemon -----> Alert history
-```
+![Kernox architecture flowchart showing signed-rule verification, the eBPF alert path, scoped prevention, and the passive network sensor](./assets/kernox-architecture.png)
+
+[Download the editable Excalidraw flow diagram](./assets/kernox-architecture.excalidraw).
 
 1. A bundle contains an eBPF object and a signed manifest. The manifest binds
    the rule ID, version, mode, event ABI, object digest, and any supplied
@@ -204,6 +191,40 @@ additional evidence.
 
 See the [detection catalog](detections/README.md) for coverage and known gaps,
 and the [packaging guide](packaging/README.md) for maintainer builds.
+
+## v2 roadmap
+
+### In progress
+
+- **Release validation.** Verify a clean install from GitHub, a signed rule-only
+  update, and recovery from a failed rule attachment. Qualify Fedora first and
+  document which Ubuntu releases and kernel configurations are supported.
+- **Prevention coverage.** The Fedora checks exercised L2CAP, libvirt read-only,
+  TCP filters, and TUN/TAP. AF_ALG and PPPoE still need suitable kernels to verify
+  expected denies, ordinary workload behavior, and rollback.
+- **Passive network sensor.** The standalone sensor runs on one interface and
+  prints JSON. Fedora loopback TCP has been checked. Live UDP, IPv6, and IPv4
+  header-option checks are pending.
+
+### v2 targets
+
+- **Practical network visibility.** Show per-interface counters and sensor
+  status in the local dashboard. Keep collection payload-free and clearly
+  distinguish network telemetry from security alerts.
+- **Defensible rule coverage.** Add signed eBPF rules where kernel evidence can
+  distinguish the behavior from ordinary use. Document the observed signal,
+  supported kernels, and known gaps for every rule.
+- **Clear rule and prevention status.** Show whether a bundle verified, whether
+  its hooks attached, and which workload scope is protected. Give the operator
+  an actionable reason when a rule fails to start and a clear path to roll back.
+
+### Project goals
+
+Keep Kernox usable by one person administering one Linux machine. Deliver the
+application and signed rules together for first install, keep rule updates
+independent, and make prevention an explicit choice for a defined workload.
+Use the dashboard to explain what Kernox observed or blocked while vendor
+patches are pending.
 
 ## Build from source
 
