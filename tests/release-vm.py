@@ -288,7 +288,9 @@ def check_prevention(guard, rule, package, report):
             targets.append(target)
     if not targets:
         raise BaselineUnavailable("; ".join(unavailable))
-    scope = Path(tempfile.mkdtemp(prefix=f"kernox-protect-vm-{rule}-", dir=CGROUPS))
+    # tempfile names can contain underscores, which the guard rejects in a scope.
+    scope = CGROUPS / f"kernox-protect-vm-{rule}-{os.urandom(6).hex()}"
+    scope.mkdir(mode=0o700)
     nested = scope / "nested"
     log, audit = report / f"{rule}.log", report / f"{rule}.jsonl"
     mode = "--protect-afalg" if rule == "afalg-deny" else "--protect-feature"

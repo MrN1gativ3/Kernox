@@ -17,8 +17,9 @@ packaged installer uses systemd, and rule coverage depends on kernel features.
 ## Install
 
 **The application archive installs Kernox and its bundled rules in one step.**
-Use the verification instructions for the release you download. The new
-attested release workflow is [in progress](#v2-roadmap).
+Use the verification instructions for the release you download. Release
+candidates are available as `kernox-release-assets` on the matching
+[GitHub Actions run](https://github.com/MrN1gativ3/Kernox/actions/workflows/release.yml).
 
 ### Download and verify
 
@@ -28,6 +29,7 @@ Check the runtime requirements for your Linux distribution and kernel.
 
 - `kernox-VERSION-ARCH.tar.gz`
 - `kernox-VERSION-ARCH-SHA256SUMS`
+- `kernox-release.attestation.jsonl` for attested releases
 
 From the download directory, use the checksum file's actual name.
 
@@ -208,11 +210,10 @@ and the [packaging guide](packaging/README.md) for maintainer builds.
 
 - **Keyless release verification.** GitHub Actions attests the application
   archive and rule catalog. The installer and updater verify those attestations
-  without requiring users to import a maintainer key. The first tagged release
-  and clean-VM installation still need end-to-end verification.
-- **Release validation.** Verify a clean install from GitHub, a signed rule-only
-  update, and recovery from a failed rule attachment. Document supported Linux
-  distributions and kernel configurations.
+  without requiring users to import a maintainer key. The first attested release
+  candidate installed successfully on a clean Linux VM.
+- **Release validation.** Exercise newer rule versions and recovery from a
+  failed attachment on more Linux distributions and kernel configurations.
 - **Prevention coverage.** Live checks exercised L2CAP, libvirt read-only,
   TCP filters, and TUN/TAP. AF_ALG and PPPoE still need suitable kernels to verify
   expected denies, ordinary workload behavior, and rollback.
