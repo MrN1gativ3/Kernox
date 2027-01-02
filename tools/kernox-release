@@ -24,7 +24,8 @@ FILES = (
 )
 
 
-def create_release(keyring, source, output, fault_bundles=None, prevention=None, attested=False):
+def create_release(keyring, source, output, fault_bundles=None, prevention=None, attested=False,
+                   embed_keyring=True):
     # Reuse sync's bounds, no-follow snapshot and verified identity checks.
     sync = runpy.run_path(str(ROOT / "tools/kernox-sync"))
     sources = sync["directories"](source)
@@ -57,7 +58,7 @@ def create_release(keyring, source, output, fault_bundles=None, prevention=None,
             (release / "packaging/release-keyless").touch()
             trust = keyring
         else:
-            trust = release / "packaging/release-maintainers.gpg"
+            trust = release / "packaging/release-maintainers.gpg" if embed_keyring else work / "trusted.gpg"
             sync["stage_public_key"](keyring, trust)
 
         bundles = release / "bundles"
@@ -125,16 +126,18 @@ def create_release(keyring, source, output, fault_bundles=None, prevention=None,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("trust", type=Path, help="trusted verification roots")
+    parser.add_argument("trust", type=Path, help="public keyring or trusted verification roots")
     parser.add_argument("bundles", type=Path, help="directory containing ready-to-release signed bundles")
     parser.add_argument("output", type=Path, help="new archive path in an existing directory")
     parser.add_argument("--ebpf-faults", type=Path, help="additional signed eBPF alert packages")
     parser.add_argument("--prevention", type=Path, help="prevention packages covered by the same signed catalog")
     parser.add_argument("--attested", action="store_true", help="package a GitHub-attested release")
+    parser.add_argument("--external-keyring", action="store_true", help="keep the public keyring outside the archive")
     args = parser.parse_args()
     try:
         rules, checksums = create_release(args.trust.absolute(), args.bundles, args.output.absolute(),
-                                          args.ebpf_faults, args.prevention, args.attested)
+                                          args.ebpf_faults, args.prevention, args.attested,
+                                          embed_keyring=not args.external_keyring)
     except subprocess.CalledProcessError as error:
         print(error.stderr.strip() or "Package verification failed", file=sys.stderr)
         return 1

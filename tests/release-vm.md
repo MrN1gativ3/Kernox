@@ -2,7 +2,7 @@
 
 Use a disposable x86-64 Linux VM with cgroup v2, BTF, BPF LSM, and
 Python 3.12 or later. Follow the [release verification and installation guide](../packaging/release-install.md)
-so the VM has the release verification roots and prevention approvals.
+so the VM has the release public keyring and prevention approvals.
 Leave the prevention toggles off throughout the test.
 
 From the Kernox source checkout on that VM, point the test at the extracted
@@ -18,15 +18,13 @@ exit. It reads the installed trust and approvals without updating them.
 
 ## Run on the current host
 
-Use the existing installation for trust and prevention approvals. From a
-checkout containing the built engine and verified `bundle-output/unified/`
-bundles, run:
+Use the existing installation for trust and prevention approvals. From the
+source checkout, point the test at the extracted release:
 
 ```sh
-sudo python3 tests/release-vm.py --host .
+sudo python3 tests/release-vm.py --host /path/to/extracted/Kernox
 ```
 
-You can also pass an extracted unified release directory in place of `.`.
 Host mode keeps temporary TUN/TAP devices in a private network namespace.
 If a kernel module needed for a socket or device test is unavailable, the
 script marks the case **BLOCKED** and skips that probe. The test leaves

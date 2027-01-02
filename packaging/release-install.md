@@ -2,7 +2,7 @@
 
 Use this prebuilt archive on a Linux host with a matching CPU architecture and
 compatible runtime libraries. The packaged installer uses systemd. Kernox also
-needs Python 3, GitHub CLI with attestation support, libbpf, OpenSSL, and the GTK major version used for the
+needs Python 3, GnuPG, libbpf, OpenSSL, and the GTK major version used for the
 release. Kernel rules require BTF and their specific hooks. Desktop prevention
 controls also need Polkit and a desktop agent.
 
@@ -14,35 +14,32 @@ an archive built for that system or build from source.
 
 ## Verify the release
 
-Download the application archive for your CPU architecture and the release
-proof `kernox-release.attestation.jsonl`. Install a current GitHub CLI in
-`/usr/bin/gh`. If your system package lacks `gh attestation trusted-root`,
-use the [official GitHub CLI package repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md#recommended-official).
-From the download directory, run these commands as
-your regular user before extracting or invoking the installer.
+Download the application archive for your CPU architecture, the matching
+`-SHA256SUMS` file, and its `.sig` file. Obtain the public verification
+keyring separately and confirm its full fingerprint with the maintainer
+through a trusted channel. Run these commands as your regular user before
+extracting the archive or invoking the installer.
 
 ```sh
-roots=$(mktemp)
-gh attestation trusted-root --hostname github.com > "$roots"
-archive=kernox-VERSION-ARCH.tar.gz
-gh attestation verify "$archive" --bundle kernox-release.attestation.jsonl \
-  --custom-trusted-root "$roots" --repo MrN1gativ3/Kernox \
-  --cert-identity-regex '^https://github[.]com/MrN1gativ3/Kernox/[.]github/workflows/release[.]yml@refs/tags/v[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9.-]+)?$' \
-  --deny-self-hosted-runners
+keyring=/absolute/path/to/verified-public-keyring.gpg
+base=kernox-VERSION-ARCH
+archive="$base.tar.gz"
+gpg --show-keys --fingerprint "$keyring"
+gpgv --keyring "$keyring" "$base-SHA256SUMS.sig" "$base-SHA256SUMS" &&
+  awk -v file="$archive" '$2 == file' "$base-SHA256SUMS" | sha256sum --check
 ```
 
-After the verification command succeeds, extract the archive into a fresh
-directory. Pass the independently obtained roots to the installer.
+Check that verification reports `OK` for the archive before extracting it
+into a fresh directory. Pass the verified keyring on the first install.
 
 ```sh
 tar -xzf "$archive"
-sudo ./Kernox/manage.sh install --attestation-roots "$roots"
-rm -f -- "$roots"
+sudo ./Kernox/manage.sh install "$keyring"
 ```
 
 Open **Kernox** from the app menu and check **Alert rules**. The installer
-stores the verification roots locally. It starts the service and loads the
-attested rules. Kernox stays
+stores the public keyring locally. It starts the service and loads the
+verified rules. Kernox stays
 disabled at boot. The installer enables the panel icon by default for the
 installing user on GNOME Shell 51. Sign out and back in if the icon has yet to
 appear. If scoped prevention profiles are included, review their workload
@@ -50,20 +47,22 @@ scope before enabling them in **Prevention rules**.
 
 ## Update
 
-For a rule update, check the separate `*-rules.tar.gz` asset against the
-release checksum and pass the archive directly to Kernox.
+For a rule update, verify the separate `*-rules.tar.gz` asset using the same
+steps with that filename as `archive`. Pass the archive directly to Kernox.
 
 ```sh
 sudo kernox-manage update ~/Downloads/kernox-VERSION-ARCH-rules.tar.gz
 ```
 
-The update uses the installed verification roots. A newer attested rule can briefly
+The update uses the installed keyring. A newer signed rule can briefly
 restart the alert service. The previous approved set is restored if attachment
 fails. The standalone archive updates alert rules.
 
-For an application update, repeat the release verification and install steps.
-For this transition, test on a clean VM. Existing installations with legacy
-trust settings require a separate migration.
+For an application update with the same keyring, verify and extract the
+new archive and run `sudo ./Kernox/manage.sh install`. To switch an
+installation from the earlier attested candidate to this keyring, use a clean
+installation. Purging an existing installation deletes its trust settings,
+approved rules, and saved alerts.
 
 ## Status and removal
 

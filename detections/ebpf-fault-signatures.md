@@ -24,7 +24,7 @@ The journal-only Intel Xe and IDPF rules are outside this eBPF set.
 ## Build, load, and check
 
 `./release.sh prepare` builds the fault rules and includes their manifests
-in the unified release catalog. The tagged workflow attests that catalog.
+in the unified release catalog. The local release script signs that catalog.
 Install the verified application archive, or apply its rule archive with
 `sudo kernox-manage update PATH_TO_RULE_ARCHIVE`.
 

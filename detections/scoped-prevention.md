@@ -24,7 +24,7 @@ gaps. Install the vendor fixes to remediate the underlying vulnerabilities.
 ## Build and verify
 
 `./release.sh prepare` compiles the profiles and prepares the catalog.
-The tagged GitHub release workflow attests one catalog containing both alert
+The local release script signs one catalog containing both alert
 and prevention rule manifests. The installer approves the included
 prevention bundles with blocking off. To verify an unpacked profile against
 the installed trust without enabling it, use:
@@ -46,7 +46,7 @@ With BPF LSM, BTF, and cgroup v2 available, use one new empty, non-delegated
 scope for the feature you intend to test:
 
 ```sh
-sudo ./manage.sh load --prevention bundle-output/unified/prevention/tcp-filter-deny
+sudo ./manage.sh load --prevention /path/to/extracted/Kernox/prevention-bundles/PROFILE_DIRECTORY
 sudo ./build/kernox-ktls-guard --protect-listed tcp-filter-deny
 ```
 

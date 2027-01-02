@@ -28,7 +28,7 @@ a new event parser for each rule. Existing package ABIs remain supported.
 
 Trusted maintainers must review the BPF code for read-only observation,
 bounded resource use, and signal validity before signing. Signature
-verification authenticates the release workflow and object bytes. The tracing hook
+verification authenticates the maintainer and object bytes. The tracing hook
 allowlist is not an independent guarantee about every helper call.
 
 ## Build and verify
@@ -43,8 +43,8 @@ sh tools/prepare-package.sh build/rule.bpf.o bundle-output/my-rule kernox-alert-
     "Potential consequence. Explain what a benign match could look like."
 ```
 
-Add the reviewed manifest to the release preparation step so the GitHub
-workflow attests it as part of the catalog. Document what each
+Add the reviewed manifest to the release preparation step so the local release
+script signs it as part of the catalog. Document what each
 evidence code establishes and test a confirmed positive and benign look-alikes
 before claiming CVE coverage. Use the [operator guide](../README.md) to sync
 the bundle. Update the daemon and dashboard together for the shared alert

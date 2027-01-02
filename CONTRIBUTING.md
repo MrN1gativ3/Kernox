@@ -11,4 +11,4 @@ that produce zero alerts. Run `./build.sh test` and report whether
 you verified a synthetic match, live attachment, or live alert delivery.
 
 Keep local bundles, build outputs, and saved alert history out of submissions.
-The protected release workflow attests reviewed release catalogs.
+Maintainers sign the reviewed catalog on the local release machine.

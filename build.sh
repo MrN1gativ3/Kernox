@@ -7,10 +7,10 @@ Usage: build.sh [--prevention] [MAKE_ARGS]
        build.sh bundle [--unified | --ebpf-faults | --scoped-prevention]
        build.sh policies
        build.sh release prepare
-       build.sh release package CATALOG_ATTESTATION
+       build.sh release
        build.sh test [--prevention]
 
-Bundle preparation is local. The tagged GitHub workflow attests release catalogs.
+Set SIGNER_FINGERPRINT and PUBLIC_KEYRING to package a local release.
 HELP
 }
 
@@ -90,7 +90,7 @@ prepare_fault_alert() {
 bundle_command() (
     [ "$#" -eq 0 ] || { usage >&2; exit 2; }
     cd -- "$(dirname -- "$0")"
-    if [ ! -f build/ktls.bpf.o ] || { [ -n "$fingerprint" ] && [ ! -x build/kernox ]; }; then
+    if [ ! -f build/ktls.bpf.o ]; then
         echo 'Run ./build.sh first.' >&2
         exit 1
     fi

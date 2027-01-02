@@ -76,6 +76,18 @@ if [ "${3:-}" = signing ]; then
     test "$(module_policy --keyring "$work/trusted.gpg" "$work/esp")" = module_blacklist=esp4,esp6
     test "$(module_policy --keyring "$work/trusted.gpg" "$work/rxrpc")" = module_blacklist=rxrpc
     test "$(module_policy --keyring "$work/trusted.gpg" "$work/esp" "$work/rxrpc")" = module_blacklist=esp4,esp6,rxrpc
+    mkdir "$work/shared-policy"
+    cp "$work/esp/manifest" "$work/shared-policy/manifest"
+    {
+        printf 'kernox-bundle-v1\n'
+        sha256sum "$work/esp/manifest" "$work/rxrpc/manifest" | cut -d ' ' -f 1
+    } > "$work/shared-policy/catalog"
+    gpg_cmd --detach-sign --local-user 'Kernox Test Trusted' \
+        --output "$work/shared-policy/manifest.sig" "$work/shared-policy/catalog"
+    test "$(module_policy --keyring "$work/trusted.gpg" "$work/shared-policy")" = module_blacklist=esp4,esp6
+    printf x >> "$work/shared-policy/manifest"
+    if module_policy --keyring "$work/trusted.gpg" "$work/shared-policy" > "$work/error" 2>&1; then exit 1; fi
+    grep -Fq 'boot policy is absent from the catalog' "$work/error"
     if module_policy --keyring "$work/other.gpg" "$work/esp" > "$work/error" 2>&1; then exit 1; fi
     grep -F 'signature verification failed' "$work/error"
     printf x >> "$work/esp/manifest"

@@ -35,27 +35,33 @@ def verified_modules(bundle, scratch, attested):
     fd = os.open(bundle, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         manifest = read_file("manifest", 512, fd)
-        if attested:
+        try:
             catalog = read_file("catalog", 2048, fd)
+        except FileNotFoundError:
+            if attested:
+                raise
+            catalog = None
+        if attested:
             proof = read_file("attestation.jsonl", 65536, fd)
         else:
             signature = read_file("manifest.sig", 8192, fd)
     finally:
         os.close(fd)
-    if attested:
+    if catalog is not None:
         if (not re.fullmatch(rb"kernox-bundle-v1\n(?:[0-9a-f]{64}\n)+", catalog) or
                 hashlib.sha256(manifest).hexdigest().encode() not in catalog.splitlines()[1:]):
             raise ValueError(f"{bundle}: boot policy is absent from the catalog")
-        (scratch / "catalog").write_bytes(catalog)
+    subject = scratch / ("manifest" if catalog is None else "catalog")
+    subject.write_bytes(manifest if catalog is None else catalog)
+    if attested:
         (scratch / "attestation.jsonl").write_bytes(proof)
         verify = runpy.run_path(str(Path(__file__).resolve().with_name("kernox-sync")))["github_attestation"]
-        verify(scratch / "catalog", scratch / "attestation.jsonl", scratch / "trust")
+        verify(subject, scratch / "attestation.jsonl", scratch / "trust")
     else:
-        (scratch / "manifest").write_bytes(manifest)
         (scratch / "manifest.sig").write_bytes(signature)
         subprocess.run(
             ["/usr/bin/gpgv", "--homedir", scratch, "--keyring", scratch / "trust",
-             scratch / "manifest.sig", scratch / "manifest"],
+             scratch / "manifest.sig", subject],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True,
         )
     if manifest not in PROFILES:

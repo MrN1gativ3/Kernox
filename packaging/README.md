@@ -16,39 +16,37 @@ The current daemon build requires libbpf 1.5 or newer.
 
 ## Package a release
 
-Review and merge the release commit, update the version in
-[`src/version.h`](../src/version.h), and create a matching version tag on that
-commit. Restrict who can modify the release workflow or create version tags.
-The tagged GitHub workflow builds the rule catalog and creates the release
-attestations using the workflow identity.
-
-To check the build locally, run:
+Set an unused version in [`src/version.h`](../src/version.h). On the
+signing machine, set `SIGNER_FINGERPRINT` to the full signing key fingerprint
+and `PUBLIC_KEYRING` to its public verification keyring file. Run from the
+reviewed release checkout with both variables exported.
 
 ```sh
-./release.sh prepare
+./release.sh
 ```
 
-The local prepare step builds and tests Kernox. The tagged workflow performs
-the attestation and packages the outputs. Download the workflow artifact
-`kernox-release-assets` and publish the matching files as GitHub release assets
-after acceptance testing.
+This builds and tests Kernox, signs one rule catalog, and writes the
+verified assets to `release-staging/kernox-VERSION-ARCH/`. To build and
+test without signing, use `./release.sh prepare`.
+
+Once you have tested the release, tag the exact source commit using the version
+in `src/version.h` and attach the generated files to the matching GitHub Release.
+Distribute the public verification keyring and its full fingerprint through a
+trusted channel separately. Keep the private key on your signing machine.
 
 - `kernox-VERSION-ARCH.tar.gz` contains prebuilt Kernox, the installer, and
-  the attested alert and scoped prevention rules.
-- `kernox-VERSION-ARCH-rules.tar.gz` contains the attested alert rules for
+  the signed alert and scoped prevention rules.
+- `kernox-VERSION-ARCH-rules.tar.gz` contains the signed alert rules for
   `kernox-manage update`.
 - `kernox-VERSION-ARCH-module-policies.tar.gz` contains optional boot policies.
-- `kernox-release.attestation.jsonl` verifies the release archives against
-  the release workflow before installation.
-- `kernox-VERSION-ARCH-SHA256SUMS` lists the SHA-256 of both archives. Make it
-  available from a trusted release channel.
+- `kernox-VERSION-ARCH-SHA256SUMS` lists the SHA-256 of all three archives,
+  and `kernox-VERSION-ARCH-SHA256SUMS.sig` is the detached signature.
 
-One attested catalog covers the rule manifests. The application archive
+One signed catalog covers the rule manifests. The application archive
 includes prevention profiles. The standalone rule update remains alert-only.
 See the [scoped prevention guide](../detections/scoped-prevention.md) for
 approval and validation.
 
 Increase the manifest version when a rule changes so installed Kernox can
 replace it. Before publishing, verify the archives and test a clean install,
-rule update, and rollback on representative Linux VMs. Refresh Sigstore roots
-through the trusted GitHub CLI before importing a release after root rotation.
+rule update, and rollback on representative Linux VMs.

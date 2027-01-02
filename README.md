@@ -17,9 +17,9 @@ packaged installer uses systemd, and rule coverage depends on kernel features.
 ## Install
 
 **The application archive installs Kernox and its bundled rules in one step.**
-Use the verification instructions for the release you download. Release
-candidates are available as `kernox-release-assets` on the matching
-[GitHub Actions run](https://github.com/MrN1gativ3/Kernox/actions/workflows/release.yml).
+Download the application archive and its verification files from
+[Kernox Releases](https://github.com/MrN1gativ3/Kernox/releases).
+Obtain the maintainer's verified public keyring separately for the first install.
 
 ### Download and verify
 
@@ -29,13 +29,7 @@ Check the runtime requirements for your Linux distribution and kernel.
 
 - `kernox-VERSION-ARCH.tar.gz`
 - `kernox-VERSION-ARCH-SHA256SUMS`
-- `kernox-release.attestation.jsonl` for attested releases
-
-From the download directory, use the checksum file's actual name.
-
-```sh
-sha256sum --check --ignore-missing kernox-VERSION-ARCH-SHA256SUMS
-```
+- `kernox-VERSION-ARCH-SHA256SUMS.sig`
 
 ### Install the app and rules
 
@@ -45,7 +39,7 @@ Then extract the verified archive into a fresh directory and run the installer
 from the extracted `Kernox` folder.
 
 ```sh
-sudo ./manage.sh install
+sudo ./manage.sh install "$keyring"
 ```
 
 The installer verifies the bundled alert rules, starts Kernox, and loads them
@@ -73,14 +67,14 @@ that fired. Hover over the number to see the signed rule ID used by the CLI.
 ### Update rules
 
 For a rule-only update, download the separate `kernox-VERSION-ARCH-rules.tar.gz`
-file and check it against the release's `-SHA256SUMS` file. Pass the archive
-directly to the installed updater.
+file and check it against the signed checksums. Pass the archive directly
+to the installed updater.
 
 ```sh
 sudo kernox-manage update ~/Downloads/kernox-VERSION-ARCH-rules.tar.gz
 ```
 
-Kernox verifies the attested catalog with its installed trust policy. New alert rules load
+Kernox verifies the signed catalog with its installed keyring. New alert rules load
 while the daemon is running. A higher signed version of an existing rule
 briefly restarts the alert service. Kernox restores the previous rule set
 if the new set fails to attach. Scoped prevention profiles follow their own
@@ -163,8 +157,8 @@ traffic, so this is telemetry with no CVE verdict or dashboard alert.
 1. A bundle contains an eBPF object and a manifest. The manifest binds
    the rule ID, version, mode, event ABI, object digest, and any supplied
    descriptions.
-2. For attested releases, the daemon verifies the catalog against the
-   approved GitHub release workflow, checks the manifest against the catalog,
+2. The daemon verifies the catalog against the installed public keyring,
+   checks the manifest against the catalog,
    and compares the object's SHA-256 digest before attaching it. A failed batch
    leaves previously active rules in place. Accepted packages are saved for
    startup and verified again.
@@ -196,8 +190,8 @@ daemon actually loaded. The dashboard and alerts stay on that machine.
 The daemon rejects retired review bundles, and the installer skips them
 when restoring approved rules.
 
-A release attestation binds the catalog to the approved build workflow.
-Maintainers still review the eBPF code and validate supported workloads. An
+A signed catalog binds the released rule manifests to the maintainer's key.
+Maintainers review the eBPF code and validate supported workloads. An
 alert records the condition that matched. Confirming exploitation requires
 additional evidence.
 
@@ -208,10 +202,6 @@ and the [packaging guide](packaging/README.md) for maintainer builds.
 
 ### In progress
 
-- **Keyless release verification.** GitHub Actions attests the application
-  archive and rule catalog. The installer and updater verify those attestations
-  without requiring users to import a maintainer key. The first attested release
-  candidate installed successfully on a clean Linux VM.
 - **Release validation.** Exercise newer rule versions and recovery from a
   failed attachment on more Linux distributions and kernel configurations.
 - **Prevention coverage.** Live checks exercised L2CAP, libvirt read-only,
@@ -250,12 +240,12 @@ then build as a regular user.
 ./build.sh
 ```
 
-To install a source build with publisher rules, use the matching attested rule
-archive and obtain verification roots using the
+To install a source build with publisher rules, use the matching signed rule
+archive and obtain the public keyring using the
 [release verification guide](packaging/release-install.md#verify-the-release).
 
 ```sh
-sudo ./manage.sh install --attestation-roots "$roots" --bundles /path/to/kernox-VERSION-ARCH-rules.tar.gz
+sudo ./manage.sh install --bundles /path/to/kernox-VERSION-ARCH-rules.tar.gz "$keyring"
 ```
 
 ## Create a detection
@@ -267,9 +257,9 @@ its manifest version before signing.
 
 ## Package a release
 
-Set the release version in [src/version.h](src/version.h) and tag the reviewed
-commit. The release workflow builds and tests Kernox, attests the catalog,
-and collects the application archive, rule update, and verification files.
+Set a new version in [src/version.h](src/version.h) and run `./release.sh`
+on the signing machine. Upload the generated assets to the matching Git
+tag when you publish.
 [Maintainer packaging guide](packaging/README.md#package-a-release)
 
 See [Contributing](CONTRIBUTING.md) for development guidelines.
